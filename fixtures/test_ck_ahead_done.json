@@ -1,0 +1,260 @@
+{
+ "ok": true,
+ "at": "2026-11-30T18:12:00.000Z",
+ "new": [
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970091,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970092,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970093,
+   "progress": 0.31,
+   "line": [
+    "Qd5",
+    "Bxc5",
+    "Qxc5",
+    "…"
+   ]
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970094,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970095,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970096,
+   "progress": 0.75,
+   "line": [
+    "Rf1+",
+    "Kxf1",
+    "Bh3+"
+   ]
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970097,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970098,
+   "progress": 1.0,
+   "line": null
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "chapter": 51,
+   "id": 970100,
+   "progress": 1.0,
+   "line": null
+  }
+ ],
+ "ranges": [
+  {
+   "course": 98,
+   "lesson": 57,
+   "from": 91,
+   "to": 100,
+   "tasks": [
+    [
+     91,
+     970091,
+     true,
+     1.0,
+     null
+    ],
+    [
+     92,
+     970092,
+     true,
+     1.0,
+     null
+    ],
+    [
+     93,
+     970093,
+     true,
+     0.31,
+     [
+      "Qd5",
+      "Bxc5",
+      "Qxc5",
+      "…"
+     ]
+    ],
+    [
+     94,
+     970094,
+     true,
+     1.0,
+     null
+    ],
+    [
+     95,
+     970095,
+     true,
+     1.0,
+     null
+    ],
+    [
+     96,
+     970096,
+     true,
+     0.75,
+     [
+      "Rf1+",
+      "Kxf1",
+      "Bh3+"
+     ]
+    ],
+    [
+     97,
+     970097,
+     true,
+     1.0,
+     null
+    ],
+    [
+     98,
+     970098,
+     true,
+     1.0,
+     null
+    ],
+    [
+     99,
+     970099,
+     true,
+     1.0,
+     null
+    ],
+    [
+     100,
+     970100,
+     true,
+     1.0,
+     null
+    ]
+   ]
+  },
+  {
+   "course": 98,
+   "lesson": 57,
+   "from": 101,
+   "to": 110,
+   "tasks": [
+    [
+     101,
+     970101,
+     false,
+     0,
+     null
+    ],
+    [
+     102,
+     970102,
+     false,
+     0,
+     null
+    ],
+    [
+     103,
+     970103,
+     false,
+     0,
+     null
+    ],
+    [
+     104,
+     970104,
+     false,
+     0,
+     null
+    ],
+    [
+     105,
+     970105,
+     false,
+     0,
+     null
+    ],
+    [
+     106,
+     970106,
+     false,
+     0,
+     null
+    ],
+    [
+     107,
+     970107,
+     false,
+     0,
+     null
+    ],
+    [
+     108,
+     970108,
+     false,
+     0,
+     null
+    ],
+    [
+     109,
+     970109,
+     false,
+     0,
+     null
+    ],
+    [
+     110,
+     970110,
+     false,
+     0,
+     null
+    ]
+   ]
+  }
+ ],
+ "lessonStats": {
+  "98/57": [
+   100,
+   0.72
+  ]
+ }
+}

@@ -1,0 +1,447 @@
+{
+ "courses": {
+  "24": [
+   {
+    "item": {
+     "id": 0,
+     "caption": null,
+     "type": "theme"
+    },
+    "subItems": [
+     {
+      "item": {
+       "id": 0,
+       "caption": "Made-up Tactics",
+       "type": "theme"
+      },
+      "subItems": [
+       {
+        "item": {
+         "id": 1,
+         "caption": "Topic A",
+         "type": "theme"
+        },
+        "subItems": [
+         {
+          "item": {
+           "id": 3,
+           "caption": "Level 2",
+           "type": "lesson"
+          },
+          "subItems": null,
+          "tasksCount": {
+           "total": 5,
+           "solved": 2,
+           "totalPoints": 50,
+           "solvedProgress": 2
+          }
+         }
+        ]
+       },
+       {
+        "item": {
+         "id": 80,
+         "caption": "Topic D",
+         "type": "theme"
+        },
+        "subItems": [
+         {
+          "item": {"id": 81, "caption": "Level 1", "type": "lesson"},
+          "subItems": null,
+          "tasksCount": {"total": 2, "solved": 0}
+         },
+         {
+          "item": {"id": 82, "caption": "Level 2", "type": "lesson"},
+          "subItems": null,
+          "tasksCount": {"total": 1, "solved": 1}
+         }
+        ]
+       },
+       {
+        "item": {
+         "id": 90,
+         "caption": "Topic B",
+         "type": "theme"
+        },
+        "subItems": [
+         {
+          "item": {
+           "id": 91,
+           "caption": "Part 1",
+           "type": "theme"
+          },
+          "subItems": [
+           {
+            "item": {
+             "id": 95,
+             "caption": "Level 13",
+             "type": "lesson"
+            },
+            "subItems": null,
+            "tasksCount": {
+             "total": 6,
+             "solved": 4,
+             "totalPoints": 60,
+             "solvedProgress": 4
+            }
+           },
+           {
+            "item": {"id": 96, "caption": "Volume 2", "type": "lesson"},
+            "subItems": null,
+            "tasksCount": {"total": 3, "solved": 1}
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "98": [
+   {
+    "item": {
+     "id": 0,
+     "caption": null,
+     "type": "theme"
+    },
+    "subItems": [
+     {
+      "item": {
+       "id": 0,
+       "caption": "Made-up Defense",
+       "type": "theme"
+      },
+      "subItems": [
+       {
+        "item": {
+         "id": 51,
+         "caption": "Topic C",
+         "type": "theme"
+        },
+        "subItems": [
+         {
+          "item": {
+           "id": 57,
+           "caption": "Level 3",
+           "type": "lesson"
+          },
+          "subItems": null,
+          "tasksCount": {
+           "total": 6,
+           "solved": 4,
+           "totalPoints": 60,
+           "solvedProgress": 4
+          }
+         }
+        ]
+       },
+       {
+        "item": {"id": 41, "caption": "Interception", "type": "theme"},
+        "subItems": [
+         {
+          "item": {
+           "id": 58,
+           "caption": "Level 4",
+           "type": "lesson"
+          },
+          "subItems": null,
+          "tasksCount": {
+           "total": 3,
+           "solved": 0,
+           "totalPoints": 114,
+           "solvedProgress": 0
+          }
+         }
+        ]
+       },
+       {
+        "item": {
+         "id": 59,
+         "caption": "Difficulty level",
+         "type": "theme"
+        },
+        "subItems": [
+         {
+          "item": {
+           "id": 60,
+           "caption": "Level 1",
+           "type": "lesson"
+          },
+          "subItems": null,
+          "tasksCount": {
+           "total": 9,
+           "solved": 0,
+           "totalPoints": 90,
+           "solvedProgress": 0
+          }
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "42": [
+   {"item": {"id": 130, "caption": "Practice 42"}, "subItems": [
+    {"item": {"id": 85, "caption": "Lesson 85", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 2, "solved": 2}},
+    {"item": {"id": 86, "caption": "Lesson 86", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 87, "caption": "Lesson 87", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 88, "caption": "Lesson 88", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 89, "caption": "Lesson 89", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 90, "caption": "Lesson 90", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 91, "caption": "Lesson 91", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 92, "caption": "Lesson 92", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 1}}
+   ]},
+   {"item": {"id": 150, "caption": "Difficulty level"}, "subItems": [
+    {"item": {"id": 151, "caption": "Lesson 151", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 1}}
+   ]}
+  ],
+  "104": [
+   {"item": {"id": 130, "caption": "Practice 104"}, "subItems": [
+    {"item": {"id": 3, "caption": "Lesson 3", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 1}},
+    {"item": {"id": 4, "caption": "Lesson 4", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 5, "caption": "Lesson 5", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 6, "caption": "Lesson 6", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 7, "caption": "Lesson 7", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}}
+   ]}
+  ],
+  "9": [
+   {"item": {"id": 130, "caption": "Practice 9"}, "subItems": [
+    {"item": {"id": 3, "caption": "Lesson 3", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 1}},
+    {"item": {"id": 4, "caption": "Lesson 4", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 5, "caption": "Lesson 5", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}},
+    {"item": {"id": 6, "caption": "Lesson 6", "type": "lesson"}, "subItems": null, "tasksCount": {"total": 1, "solved": 0}}
+   ]}
+  ]
+ },
+ "taskLists": {
+  "42/85": [{"id": 980101, "isSolved": true, "totalPoints": 20, "progress": 1}, {"id": 980102, "isSolved": true, "totalPoints": 20, "progress": 0.5}],
+  "42/92": [{"id": 980103, "isSolved": true, "totalPoints": 20, "progress": 1}],
+  "42/151": [{"id": 980102, "isSolved": true, "totalPoints": 20, "progress": 0.5}],
+  "104/3": [{"id": 980201, "isSolved": true, "totalPoints": 20, "progress": 1}],
+  "9/3": [{"id": 980301, "isSolved": true, "totalPoints": 20, "progress": 1}],
+  "24/3": [
+   {
+    "id": 970101,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970102,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970103,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 10,
+    "progress": 0
+   }
+  ],
+  "24/81": [
+   {"id": 970401, "isSolved": false, "totalPoints": 29, "progress": 0},
+   {"id": 970402, "isSolved": false, "totalPoints": 30, "progress": 0}
+  ],
+  "24/82": [
+   {"id": 970403, "isSolved": true, "totalPoints": 20, "progress": 1}
+  ],
+  "24/96": [
+   {"id": 970501, "isSolved": false, "totalPoints": 39, "progress": 0},
+   {"id": 970502, "isSolved": false, "totalPoints": 40, "progress": 0},
+   {"id": 970503, "isSolved": true, "totalPoints": 44, "progress": 1}
+  ],
+  "24/95": [
+   {
+    "id": 970201,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970202,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970203,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 0.8
+   },
+   {
+    "id": 970205,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 0.7
+   },
+   {
+    "id": 970206,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 10,
+    "progress": 0
+   }
+  ],
+  "98/57": [
+   {
+    "id": 970301,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970302,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 0.5
+   },
+   {
+    "id": 970303,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 0.5
+   },
+   {
+    "id": 970304,
+    "isSolved": true,
+    "points": 10,
+    "totalPoints": 10,
+    "progress": 1
+   },
+   {
+    "id": 970305,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 10,
+    "progress": 0
+   }
+  ],
+  "98/58": [
+   {
+    "id": 970401,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 31,
+    "progress": 0
+   },
+   {
+    "id": 970402,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 38,
+    "progress": 0
+   },
+   {
+    "id": 970403,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 45,
+    "progress": 0
+   }
+  ],
+  "98/60": [
+   {
+    "id": 970301,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970302,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970303,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970304,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970305,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970306,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970307,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970308,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   },
+   {
+    "id": 970309,
+    "isSolved": false,
+    "points": 0,
+    "totalPoints": 70,
+    "progress": 0
+   }
+  ]
+ },
+ "tasks": {
+  "42/980102": {"id": 980102, "courseId": 42, "content": "<practice><record><line fen=\"6k1/5ppp/8/8/8/1q6/5PPP/3R2K1 w - - 0 30\"><move m=\"Rd8#\"/></line></record></practice>"},
+  "98/970302": {
+   "id": 970302,
+   "courseId": 98,
+   "content": "<practice n=\"970302\" id=\"970302\"><record><line fen=\"6k1/5ppp/8/8/8/1q6/5PPP/3R2K1 w - - 0 30\"><commBefore><CVal0 val=\"29990,127\" /></commBefore><line fen=\"6k1/5ppp/8/8/8/1q6/5PPP/3R2K1 w - - 0 30\"><move m=\"h3\"><bTut0><movekind kind=\"refutation\" id=\"x@98\" /></bTut0><CVal0 val=\"-520,127\" /></move><move m=\"Qxd1+\"><CVal0 val=\"-520,127\" /></move><move m=\"Kh2\"><CVal0 val=\"-520,127\" /></move></line><line fen=\"6k1/5ppp/8/8/8/1q6/5PPP/3R2K1 w - - 0 30\"><move m=\"Kf1\"><bTut0><movekind kind=\"refutation\" id=\"x@98\" /></bTut0><CVal0 val=\"-29999,127\" /></move><move m=\"Qxd1#\"><CVal0 val=\"-29999,127\" /></move></line><move m=\"Rd8#\"><bTut0><start id=\"970302@98\" totalscore=\"19\" tasktype=\"practice\" caption=\"9.1. Made-up topic\" /></bTut0><bTut1><movekind kind=\"important\" id=\"970302@98\" /></bTut1><CVal0 val=\"29999,127\" /></move></line></record></practice>"
+  },
+  "98/970303": {
+   "id": 970303,
+   "courseId": 98,
+   "content": "<practice n=\"970303\" id=\"970303\"><record><line fen=\"r5k1/5ppp/8/8/8/3QR3/5PPP/6K1 w - - 0 25\"><commBefore><CVal0 val=\"300,127\" /></commBefore><line fen=\"r5k1/5ppp/8/8/8/3QR3/5PPP/6K1 w - - 0 25\"><move m=\"Re8+\"><bTut0><movekind kind=\"refutation\" id=\"x@98\" /></bTut0><CVal0 val=\"-150,127\" /></move><move m=\"Rxe8\"><CVal0 val=\"-150,127\" /></move><line fen=\"r3R1k1/5ppp/8/8/8/3Q4/5PPP/6K1 b - - 0 25\"><move m=\"Qd8\"><CVal0 val=\"-140,127\" /></move></line><move m=\"Qd1+\"><CVal0 val=\"-150,127\" /></move><move m=\"Qxd1\"><CVal0 val=\"-160,127\" /></move><move m=\"h3\"><CVal0 val=\"-170,127\" /></move></line><move m=\"Qxh7+\"><bTut0><start id=\"970303@98\" totalscore=\"19\" tasktype=\"practice\" caption=\"9.1. Made-up topic\" /></bTut0><bTut1><movekind kind=\"important\" id=\"970303@98\" /></bTut1><CVal0 val=\"310,127\" /></move><move m=\"Kxh7\"><CVal0 val=\"310,127\" /></move><line fen=\"r5k1/5ppk/8/8/8/4R3/5PPP/6K1 w - - 0 26\"><move m=\"Rf3\"><bTut0><movekind kind=\"refutation\" id=\"x@98\" /></bTut0><CVal0 val=\"-80,127\" /></move><move m=\"Ra1+\"><CVal0 val=\"-80,127\" /></move></line><line fen=\"r5k1/5ppk/8/8/8/4R3/5PPP/6K1 w - - 0 26\"><move m=\"Re4\"><CVal0 val=\"200,127\" /></move><move m=\"Kg8\"><CVal0 val=\"200,127\" /></move></line><move m=\"Rh3+\"><bTut0><movekind kind=\"important\" id=\"x@98\" /></bTut0><CVal0 val=\"320,127\" /></move><move m=\"Kg8\"><CVal0 val=\"320,127\" /></move><move m=\"Rh8#\"><bTut0><movekind kind=\"important\" id=\"x@98\" /></bTut0><CVal0 val=\"29999,127\" /></move></line></record></practice>"
+  },
+  "24/970203": {
+   "id": 970203,
+   "courseId": 98,
+   "content": "<practice n=\"970203\" id=\"970203\"><record><line fen=\"4r1k1/5p1p/6p1/8/3N4/6Q1/5PPP/6K1 w - - 0 31\"><line fen=\"4r1k1/5p1p/6p1/8/3N4/6Q1/5PPP/6K1 w - - 0 31\"><move m=\"Qf4\"><bTut0><movekind kind=\"refutation\" id=\"x@98\" /></bTut0><CVal0 val=\"40,127\" /></move><move m=\"Re1#\"><CVal0 val=\"-29999,127\" /></move></line><move m=\"Nf5\"><bTut0><start id=\"970203@24\" totalscore=\"19\" tasktype=\"practice\" caption=\"9.1. Made-up topic\" /></bTut0><bTut1><movekind kind=\"important\" id=\"970203@24\" /></bTut1><CVal0 val=\"600,127\" /></move><move m=\"gxf5\"><CVal0 val=\"600,127\" /></move><move m=\"Qg3+\"><CVal0 val=\"610,127\" /></move><move m=\"Kh8\"><CVal0 val=\"610,127\" /></move><move m=\"Qe5+\"><CVal0 val=\"620,127\" /></move></line></record></practice>"
+  },
+  "24/970205": {
+   "id": 970205,
+   "courseId": 98,
+   "content": "<practice n=\"970205\" id=\"970205\"><record><line fen=\"4r1k1/5p1p/6p1/8/3N4/6Q1/5PPP/6K1 w - - 0 31\"><move m=\"Nf5\"><bTut0><start id=\"970205@24\" totalscore=\"19\" tasktype=\"practice\" caption=\"9.1. Made-up topic\" /></bTut0><bTut1><movekind kind=\"important\" id=\"970205@24\" /></bTut1><CVal0 val=\"600,127\" /></move><move m=\"gxf5\"><CVal0 val=\"600,127\" /></move></line></record></practice>"
+  }
+ }
+}

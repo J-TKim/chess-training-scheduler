@@ -1,0 +1,338 @@
+{
+  "lists": {
+    "general": "Chess Training",
+    "chess_king": "Chess King",
+    "videos": "Videos",
+    "study": "Study",
+    "games": "Games",
+    "puzzles": "Puzzles"
+  },
+  "group": "Chess",
+  "horizon_days": 7,
+  "done_ahead_streams": [
+    "commute_video",
+    "weekday_lesson",
+    "sat_lesson",
+    "sat_course",
+    "sat_book",
+    "sun_lesson"
+  ],
+  "day_start_hour": 3,
+  "clock_checkpoints": [
+    [
+      10,
+      14
+    ],
+    [
+      20,
+      10
+    ],
+    [
+      30,
+      6
+    ],
+    [
+      40,
+      3
+    ]
+  ],
+  "clock_time_control": "900+10",
+  "partial_min_share": 1.0,
+  "paused_slots": [
+    {
+      "name": "Threat quiz ×10",
+      "aliases": [],
+      "body": "@threat_quiz",
+      "category": "puzzles"
+    },
+    {
+      "name": "Tactic or not? ×10",
+      "aliases": [
+        "Forcing scan ×10"
+      ],
+      "body": "@forcing_scan",
+      "category": "puzzles"
+    },
+    {
+      "name": "Safety check ×10",
+      "body": "@safety_check",
+      "category": "puzzles"
+    },
+    {
+      "name": "Mistake review",
+      "aliases": [],
+      "body": "@mistake_deck",
+      "category": "puzzles"
+    }
+  ],
+  "timezone": "UTC",
+  "chess_com_user": "example_player",
+  "protected_lists": [
+    "Reminders",
+    "Family"
+  ],
+  "markers": {
+    "warning": [
+      "⚠️ Overnight close problem"
+    ],
+    "problem": "Problem",
+    "principles": [
+      "Learned"
+    ],
+    "game_note_header": "[Result · {day} done]",
+    "result": [
+      "Result"
+    ],
+    "progress": [
+      "Progress"
+    ],
+    "ahead": [
+      "Solved ahead"
+    ],
+    "done_ahead": [
+      "Done ahead"
+    ],
+    "carried": [
+      "(moved from {day})"
+    ],
+    "override": [
+      "Changed by hand"
+    ],
+    "paused": [
+      "Paused"
+    ],
+    "why": [
+      "Why this round · week of {day} · {index}/{total}"
+    ],
+    "topup_why": [
+      "Why this round · week of {day} · top-up {n}"
+    ],
+    "video": [
+      "Video:"
+    ],
+    "lesson": [
+      "Lesson:"
+    ],
+    "sun_lesson": [
+      "(optional) Lesson:"
+    ],
+    "course": [
+      "Course:"
+    ],
+    "book": [
+      "Tactics book"
+    ],
+    "chess_king": [
+      "Chess King"
+    ],
+    "ck_attack": [
+      "Chess King: Attack"
+    ],
+    "ck_mixed": [
+      "Chess King: Mixed defense"
+    ],
+    "ck_range": [
+      "Chess King: Defense Level"
+    ],
+    "ck_tasks": [
+      "{n} tasks"
+    ],
+    "ck_left": [
+      "{n} tasks (left)"
+    ],
+    "average_score": [
+      "average score"
+    ],
+    "chapter": [
+      "Chapter"
+    ],
+    "difficulty": [
+      "Difficulty"
+    ]
+  },
+  "texts": {
+    "weekly_check": "Look at this week's results and choose next week's lessons and rounds.",
+    "game": "Play 15+10. Before each move, check the opponent's threat and what your move leaves undefended. Aim for 14, 10, 6 and 3 minutes left after moves 10, 20, 30 and 40.",
+    "game3": "Only play a third game after going over the first two. Pick one decision to improve.",
+    "ck": "Solve ten new tasks in the assigned round. Mark the round complete when you finish.",
+    "book": "Write down the full line before checking the solution. Replay missed positions on a board.",
+    "board_drills": "Chess Coach Board → Puzzles → Solve. Do all six before Chess King.\n1. Threats → up to 10 cards. Find the threat or select No threat.\n2. Tactic or not? → up to 10 cards. Choose Tactic or No tactic and play the line if there is one.\n3. Safety → up to 10 cards. Choose Safe or Unsafe and identify what you would lose.\n4. From your games → finish today's queue (reviews plus up to 10 new cards).\n5. Endgames → today's cards (up to 10). Play out each ending against the engine to keep the win or hold the draw.\n6. Line vision → today's cards (up to 10). Read the moves and picture the position. Tap the hanging piece, or tap the best move's start square and then its destination.\nWhy: Practice spotting threats and calculating replies before you know the topic.",
+    "threat_quiz": "Chess Coach Board → Puzzles → Solve → Threats → 10 cards. Select the threatened piece or square, your king for mate, or No threat.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nExplain what changed after the opponent's last move.",
+    "forcing_scan": "Chess Coach Board → Puzzles → Solve → Tactic or not? → 10 cards. Choose Tactic or No tactic, then play the line if you see one.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nCheck forcing replies before committing to a combination.",
+    "safety_check": "Chess Coach Board → Puzzles → Solve → Safety → 10 cards. Choose Safe or Unsafe. If unsafe, select the piece you lose or your king for mate.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nLook for checks and captures after the proposed move.",
+    "mistake_deck": "Chess Coach Board → Puzzles → Solve → From your games → finish today's queue (reviews plus up to 10 new cards).",
+    "ck_mate_defense": "Solve ten mate-defense tasks in Chess King. Find the threat and compare each legal defense."
+  },
+  "templates": {
+    "weekday": [
+      {
+        "queue": "commute_video",
+        "category": "videos"
+      },
+      {
+        "name": "Rapid 15+10 · game 1",
+        "aliases": [],
+        "body": "@game",
+        "category": "games"
+      },
+      {
+        "name": "Rapid 15+10 · game 2",
+        "aliases": [],
+        "body": "@game",
+        "category": "games"
+      },
+      {
+        "name": "(optional) Rapid game 3",
+        "aliases": [],
+        "body": "@game3",
+        "category": "games"
+      }
+    ],
+    "saturday": [
+      {
+        "queue": "commute_video",
+        "category": "videos"
+      },
+      {
+        "queue": "sat_book",
+        "category": "study"
+      },
+      {
+        "queue": "sat_book",
+        "category": "study"
+      },
+      {
+        "name": "Rapid 15+10 · game 1",
+        "aliases": [],
+        "body": "@game",
+        "category": "games"
+      }
+    ],
+    "sunday": [
+      {
+        "queue": "commute_video",
+        "category": "videos"
+      },
+      {
+        "name": "(optional) Rapid 15+10 game",
+        "aliases": [],
+        "body": "@game",
+        "category": "games"
+      },
+      {
+        "queue": "sun_lesson",
+        "category": "study"
+      },
+      {
+        "name": "Chess King 10 tasks ①",
+        "aliases": [],
+        "body": "@ck",
+        "category": "chess_king"
+      }
+    ]
+  },
+  "queues": {
+    "weekday_lesson": [
+      {
+        "name": "Lesson: Knight forks",
+        "body": "Find the checking fork and verify both targets."
+      },
+      {
+        "name": "Lesson: Pins on open files",
+        "body": "Identify the pinned piece and add a second attacker."
+      }
+    ],
+    "sat_book": [
+      {
+        "name": "Tactics book · 1. Double attacks",
+        "body": "@book"
+      },
+      {
+        "name": "Tactics book · 2. Discovered attacks",
+        "body": "@book"
+      }
+    ],
+    "sat_lesson": [
+      {
+        "name": "Lesson: Back-rank threats",
+        "body": "Compare a flight square with an exchange of rooks."
+      },
+      {
+        "name": "Lesson: Deflecting the defender",
+        "body": "Find the defender and draw it away from the mating square."
+      }
+    ],
+    "sun_lesson": [
+      {
+        "name": "(optional) Lesson: King opposition",
+        "body": "Play the position from both sides."
+      },
+      {
+        "name": "(optional) Lesson: Passed pawns",
+        "body": "Calculate a pawn race before moving."
+      }
+    ],
+    "commute_video": [
+      {
+        "items": [
+          {
+            "name": "Video: The square of the pawn",
+            "body": "https://example.com/videos/pawn-square"
+          },
+          {
+            "name": "Video: Key squares",
+            "body": "https://example.com/videos/key-squares"
+          }
+        ]
+      },
+      {
+        "items": [
+          {
+            "name": "Video: Rook activity",
+            "body": "https://example.com/videos/active-rooks"
+          },
+          {
+            "name": "Video: Checking distance",
+            "body": "https://example.com/videos/checking-distance"
+          }
+        ]
+      }
+    ],
+    "sat_course": [
+      {
+        "name": "Course: Rook endings · 1. Active rooks",
+        "body": "Practice cutting off the king."
+      },
+      {
+        "name": "Course: Rook endings · 2. Bridge building",
+        "body": "Win a rook and pawn ending from the Lucena position."
+      }
+    ]
+  },
+  "fallback": {
+    "weekday_lesson": {
+      "name": "Lesson: Mixed tactics",
+      "body": "Retry two missed positions."
+    },
+    "sat_book": {
+      "name": "Tactics book · Next section",
+      "body": "@book"
+    },
+    "sat_lesson": {
+      "name": "Lesson: Mating patterns",
+      "body": "Set up a familiar mating pattern from memory."
+    },
+    "sun_lesson": {
+      "name": "(optional) Lesson: Pawn endings",
+      "body": "Practice a king and pawn ending."
+    },
+    "commute_video": {
+      "name": "Video: Revisit an ending",
+      "body": "Replay a recent video and pause before each key move."
+    },
+    "sat_course": {
+      "name": "Course: Rook endings practice",
+      "body": "Repeat the last exercise from both sides."
+    }
+  }
+}

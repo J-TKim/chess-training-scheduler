@@ -1,0 +1,457 @@
+{
+ "mode": "deck",
+ "docs": {
+  "mis-900000000001-10": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 2,
+   "history": [
+    {
+     "at": "2026-11-28T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    },
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-12": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": false,
+   "n": 2,
+   "history": [
+    {
+     "at": "2026-11-28T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    },
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-14": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 3,
+   "history": [
+    {
+     "at": "2026-11-20T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    },
+    {
+     "at": "2026-11-23T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    },
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-16": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-18": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-20": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": false,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-22": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-24": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-26": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": false,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-28": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-30": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-32": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": false,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  },
+  "mis-900000000001-34": {
+   "streak": 0,
+   "due": null,
+   "retired": false,
+   "lastOk": true,
+   "n": 1,
+   "history": [
+    {
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "played": null,
+     "secs": 8
+    }
+   ]
+  }
+ },
+ "records": {
+  "mis-900000000001-10": {
+   "id": "mis-900000000001-10",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 10,
+   "best": "a1a2",
+   "best_san": "Nd1",
+   "played": "a1a3",
+   "played_san": "Kh1",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 5.5
+  },
+  "mis-900000000001-12": {
+   "id": "mis-900000000001-12",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 12,
+   "best": "a1a2",
+   "best_san": "Nd2",
+   "played": "a1a3",
+   "played_san": "Kh2",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 6.5
+  },
+  "mis-900000000001-14": {
+   "id": "mis-900000000001-14",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 14,
+   "best": "a1a2",
+   "best_san": "Nd3",
+   "played": "a1a3",
+   "played_san": "Kh3",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 7.5
+  },
+  "mis-900000000001-16": {
+   "id": "mis-900000000001-16",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 16,
+   "best": "a1a2",
+   "best_san": "Nd4",
+   "played": "a1a3",
+   "played_san": "Kh4",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 8.5
+  },
+  "mis-900000000001-18": {
+   "id": "mis-900000000001-18",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 18,
+   "best": "a1a2",
+   "best_san": "Nd5",
+   "played": "a1a3",
+   "played_san": "Kh5",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 9.5
+  },
+  "mis-900000000001-20": {
+   "id": "mis-900000000001-20",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 20,
+   "best": "a1a2",
+   "best_san": "Nd6",
+   "played": "a1a3",
+   "played_san": "Kh6",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 10.5
+  },
+  "mis-900000000001-22": {
+   "id": "mis-900000000001-22",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 22,
+   "best": "a1a2",
+   "best_san": "Nd7",
+   "played": "a1a3",
+   "played_san": "Kh7",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 11.5
+  },
+  "mis-900000000001-24": {
+   "id": "mis-900000000001-24",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 24,
+   "best": "a1a2",
+   "best_san": "Nd8",
+   "played": "a1a3",
+   "played_san": "Kh8",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 12.5
+  },
+  "mis-900000000001-26": {
+   "id": "mis-900000000001-26",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 26,
+   "best": "a1a2",
+   "best_san": "Nd1",
+   "played": "a1a3",
+   "played_san": "Kh1",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 13.5
+  },
+  "mis-900000000001-28": {
+   "id": "mis-900000000001-28",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 28,
+   "best": "a1a2",
+   "best_san": "Nd2",
+   "played": "a1a3",
+   "played_san": "Kh2",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 14.5
+  },
+  "mis-900000000001-30": {
+   "id": "mis-900000000001-30",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 30,
+   "best": "a1a2",
+   "best_san": "Nd3",
+   "played": "a1a3",
+   "played_san": "Kh3",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 15.5
+  },
+  "mis-900000000001-32": {
+   "id": "mis-900000000001-32",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 32,
+   "best": "a1a2",
+   "best_san": "Nd4",
+   "played": "a1a3",
+   "played_san": "Kh4",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 16.5
+  },
+  "mis-900000000001-34": {
+   "id": "mis-900000000001-34",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 34,
+   "best": "a1a2",
+   "best_san": "Nd5",
+   "played": "a1a3",
+   "played_san": "Kh5",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 17.5
+  },
+  "mis-900000000001-36": {
+   "id": "mis-900000000001-36",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 36,
+   "best": "a1a2",
+   "best_san": "Nd6",
+   "played": "a1a3",
+   "played_san": "Kh6",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 18.5
+  },
+  "mis-900000000001-38": {
+   "id": "mis-900000000001-38",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 38,
+   "best": "a1a2",
+   "best_san": "Nd7",
+   "played": "a1a3",
+   "played_san": "Kh7",
+   "accept": [
+    "a1a2"
+   ],
+   "explain": [],
+   "secs": 19.5
+  }
+ },
+ "queue": {
+  "2026-12-01": {
+   "due": 3,
+   "new": 10
+  }
+ }
+}

@@ -1,0 +1,15 @@
+2026-12-01 03:13:52 puzzles: 2026-11-30..2026-11-30 checked (2 done)
+2026-12-01 03:13:52 games: 2026-11-30..2026-11-30 checked, 2 item(s) filled
+2026-12-01 03:13:52 ck: 0 past item(s) checked (none); 4 new solve(s), 0 in range positions
+2026-12-01 03:13:52 shift: nothing to move
+2026-12-01 03:13:52 study: nothing new
+2026-12-01 03:13:53 fill: added 12 items for 2026-12-08
+2026-12-01 03:13:53 health: ok
+2026-12-01 14:55:03 ok: 2026-12-02..2026-12-08 already present, nothing added
+2026-12-02 09:12:40 puzzles: scan unavailable (RuntimeError: made-up failure)
+2026-12-02 09:12:40 games: 2026-12-01..2026-12-01 checked, 2 item(s) filled
+2026-12-02 09:12:40 games: 2026-12-01 has 1 rapid game(s) with no item: https://www.chess.com/game/live/900000000003
+2026-12-02 09:12:40 ck: skipped (snippet failed: fetchTask timeout 98/57/-1), Chess King items neither checked nor moved
+2026-12-02 09:12:40 shift: weekday_lesson moved 1 past item(s) across 7 slot(s), 1 to carry
+2026-12-02 09:12:40 study: 1 new, 0 updated
+2026-12-02 09:12:41 fill: added 12 items for 2026-12-09

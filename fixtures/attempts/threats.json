@@ -1,0 +1,1008 @@
+{
+ "mode": "threats",
+ "docs": {
+  "thr-900000000001-15": {
+   "pid": "thr-900000000001-15",
+   "set": "threats",
+   "kind": "fork",
+   "first": {
+    "ok": false,
+    "answer": "e1",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-15@2026-12-01T10:00:00.000Z",
+    "kind": "fork",
+    "pv": [
+     "b4c2",
+     "e1d1",
+     "c2a1"
+    ],
+    "pv_san": [
+     "Nxc2+",
+     "Kd1",
+     "Nxa1"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": false,
+    "answer": "e1",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-15@2026-12-01T10:00:00.000Z",
+    "kind": "fork",
+    "pv": [
+     "b4c2",
+     "e1d1",
+     "c2a1"
+    ],
+    "pv_san": [
+     "Nxc2+",
+     "Kd1",
+     "Nxa1"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": false,
+     "answer": "e1",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-15@2026-12-01T10:00:00.000Z",
+     "kind": "fork",
+     "pv": [
+      "b4c2",
+      "e1d1",
+      "c2a1"
+     ],
+     "pv_san": [
+      "Nxc2+",
+      "Kd1",
+      "Nxa1"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-17": {
+   "pid": "thr-900000000001-17",
+   "set": "threats",
+   "kind": null,
+   "first": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-17@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "last": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-17@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "none",
+     "expected": "none",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-17@2026-12-01T10:00:00.000Z",
+     "kind": null,
+     "pv": [],
+     "pv_san": [],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-19": {
+   "pid": "thr-900000000001-19",
+   "set": "threats",
+   "kind": "mate",
+   "first": {
+    "ok": false,
+    "answer": "none",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-11-30T18:10:00.000Z",
+    "id": "thr-900000000001-19@2026-11-30T18:10:00.000Z",
+    "kind": "mate",
+    "pv": [
+     "d8d1"
+    ],
+    "pv_san": [
+     "Rd1#"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": false,
+    "answer": "none",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-11-30T18:10:00.000Z",
+    "id": "thr-900000000001-19@2026-11-30T18:10:00.000Z",
+    "kind": "mate",
+    "pv": [
+     "d8d1"
+    ],
+    "pv_san": [
+     "Rd1#"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-11-30T18:10:00.000Z",
+   "history": [
+    {
+     "ok": false,
+     "answer": "none",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-11-30T18:10:00.000Z",
+     "id": "thr-900000000001-19@2026-11-30T18:10:00.000Z",
+     "kind": "mate",
+     "pv": [
+      "d8d1"
+     ],
+     "pv_san": [
+      "Rd1#"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-21": {
+   "pid": "thr-900000000001-21",
+   "set": "threats",
+   "kind": null,
+   "first": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-21@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "last": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-21@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "none",
+     "expected": "none",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-21@2026-12-01T10:00:00.000Z",
+     "kind": null,
+     "pv": [],
+     "pv_san": [],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-23": {
+   "pid": "thr-900000000001-23",
+   "set": "threats",
+   "kind": "hanging",
+   "first": {
+    "ok": true,
+    "answer": "e4",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-23@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "b7e4",
+     "g1f1",
+     "e4b1"
+    ],
+    "pv_san": [
+     "Bxe4",
+     "Kf1",
+     "Bb1"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": true,
+    "answer": "e4",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-23@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "b7e4",
+     "g1f1",
+     "e4b1"
+    ],
+    "pv_san": [
+     "Bxe4",
+     "Kf1",
+     "Bb1"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "e4",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-23@2026-12-01T10:00:00.000Z",
+     "kind": "hanging",
+     "pv": [
+      "b7e4",
+      "g1f1",
+      "e4b1"
+     ],
+     "pv_san": [
+      "Bxe4",
+      "Kf1",
+      "Bb1"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-25": {
+   "pid": "thr-900000000001-25",
+   "set": "threats",
+   "kind": "hanging",
+   "first": {
+    "ok": false,
+    "answer": "c3",
+    "expected": "free",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-25@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "d1d5"
+    ],
+    "pv_san": [
+     "Rxd5"
+    ],
+    "missed": false
+   },
+   "last": {
+    "ok": false,
+    "answer": "c3",
+    "expected": "free",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-25@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "d1d5"
+    ],
+    "pv_san": [
+     "Rxd5"
+    ],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": false,
+     "answer": "c3",
+     "expected": "free",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-25@2026-12-01T10:00:00.000Z",
+     "kind": "hanging",
+     "pv": [
+      "d1d5"
+     ],
+     "pv_san": [
+      "Rxd5"
+     ],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-27": {
+   "pid": "thr-900000000001-27",
+   "set": "threats",
+   "kind": "attack",
+   "first": {
+    "ok": true,
+    "answer": "c3",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-27@2026-12-01T10:00:00.000Z",
+    "kind": "attack",
+    "pv": [
+     "b5b4",
+     "g1f1",
+     "e5c3"
+    ],
+    "pv_san": [
+     "b4",
+     "Kf1",
+     "Bxc3"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": true,
+    "answer": "c3",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-27@2026-12-01T10:00:00.000Z",
+    "kind": "attack",
+    "pv": [
+     "b5b4",
+     "g1f1",
+     "e5c3"
+    ],
+    "pv_san": [
+     "b4",
+     "Kf1",
+     "Bxc3"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "c3",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-27@2026-12-01T10:00:00.000Z",
+     "kind": "attack",
+     "pv": [
+      "b5b4",
+      "g1f1",
+      "e5c3"
+     ],
+     "pv_san": [
+      "b4",
+      "Kf1",
+      "Bxc3"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-29": {
+   "pid": "thr-900000000001-29",
+   "set": "threats",
+   "kind": null,
+   "first": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-29@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "last": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-29@2026-12-01T10:00:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "none",
+     "expected": "none",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-29@2026-12-01T10:00:00.000Z",
+     "kind": null,
+     "pv": [],
+     "pv_san": [],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-31": {
+   "pid": "thr-900000000001-31",
+   "set": "threats",
+   "kind": "capture",
+   "first": {
+    "ok": false,
+    "answer": "a1",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-11-29T11:00:00.000Z",
+    "id": "thr-900000000001-31@2026-11-29T11:00:00.000Z",
+    "kind": "capture",
+    "pv": [
+     "f3g4",
+     "f6g4",
+     "e2g4"
+    ],
+    "pv_san": [
+     "Bxg4",
+     "Nxg4",
+     "Nxg4"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": true,
+    "answer": "g4",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-31@2026-12-01T10:00:00.000Z",
+    "kind": "capture",
+    "pv": [
+     "f3g4",
+     "f6g4",
+     "e2g4"
+    ],
+    "pv_san": [
+     "Bxg4",
+     "Nxg4",
+     "Nxg4"
+    ],
+    "missed": true
+   },
+   "n": 2,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": false,
+     "answer": "a1",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-11-29T11:00:00.000Z",
+     "id": "thr-900000000001-31@2026-11-29T11:00:00.000Z",
+     "kind": "capture",
+     "pv": [
+      "f3g4",
+      "f6g4",
+      "e2g4"
+     ],
+     "pv_san": [
+      "Bxg4",
+      "Nxg4",
+      "Nxg4"
+     ],
+     "missed": true
+    },
+    {
+     "ok": true,
+     "answer": "g4",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-31@2026-12-01T10:00:00.000Z",
+     "kind": "capture",
+     "pv": [
+      "f3g4",
+      "f6g4",
+      "e2g4"
+     ],
+     "pv_san": [
+      "Bxg4",
+      "Nxg4",
+      "Nxg4"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-33": {
+   "pid": "thr-900000000001-33",
+   "set": "threats",
+   "kind": "hanging",
+   "first": {
+    "ok": true,
+    "answer": "b4",
+    "expected": "free",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-33@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "c2b4"
+    ],
+    "pv_san": [
+     "Nxb4"
+    ],
+    "missed": false
+   },
+   "last": {
+    "ok": true,
+    "answer": "b4",
+    "expected": "free",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-33@2026-12-01T10:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "c2b4"
+    ],
+    "pv_san": [
+     "Nxb4"
+    ],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "b4",
+     "expected": "free",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-33@2026-12-01T10:00:00.000Z",
+     "kind": "hanging",
+     "pv": [
+      "c2b4"
+     ],
+     "pv_san": [
+      "Nxb4"
+     ],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-35": {
+   "pid": "thr-900000000001-35",
+   "set": "threats",
+   "kind": "fork",
+   "first": {
+    "ok": true,
+    "answer": "f3",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-35@2026-12-01T10:00:00.000Z",
+    "kind": "fork",
+    "pv": [
+     "e5f3",
+     "g1g2",
+     "f3e1"
+    ],
+    "pv_san": [
+     "Nf3+",
+     "Kg2",
+     "Nxe1+"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": true,
+    "answer": "f3",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-12-01T10:00:00.000Z",
+    "id": "thr-900000000001-35@2026-12-01T10:00:00.000Z",
+    "kind": "fork",
+    "pv": [
+     "e5f3",
+     "g1g2",
+     "f3e1"
+    ],
+    "pv_san": [
+     "Nf3+",
+     "Kg2",
+     "Nxe1+"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "f3",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-12-01T10:00:00.000Z",
+     "id": "thr-900000000001-35@2026-12-01T10:00:00.000Z",
+     "kind": "fork",
+     "pv": [
+      "e5f3",
+      "g1g2",
+      "f3e1"
+     ],
+     "pv_san": [
+      "Nf3+",
+      "Kg2",
+      "Nxe1+"
+     ],
+     "missed": true
+    }
+   ]
+  },
+  "thr-900000000001-37": {
+   "pid": "thr-900000000001-37",
+   "set": "threats",
+   "kind": null,
+   "first": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T18:30:00.000Z",
+    "id": "thr-900000000001-37@2026-12-01T18:30:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "last": {
+    "ok": true,
+    "answer": "none",
+    "expected": "none",
+    "secs": 9,
+    "at": "2026-12-01T18:30:00.000Z",
+    "id": "thr-900000000001-37@2026-12-01T18:30:00.000Z",
+    "kind": null,
+    "pv": [],
+    "pv_san": [],
+    "missed": false
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T18:30:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "none",
+     "expected": "none",
+     "secs": 9,
+     "at": "2026-12-01T18:30:00.000Z",
+     "id": "thr-900000000001-37@2026-12-01T18:30:00.000Z",
+     "kind": null,
+     "pv": [],
+     "pv_san": [],
+     "missed": false
+    }
+   ]
+  },
+  "thr-900000000001-39": {
+   "pid": "thr-900000000001-39",
+   "set": "threats",
+   "kind": "hanging",
+   "first": {
+    "ok": true,
+    "answer": "d5",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-11-28T09:00:00.000Z",
+    "id": "thr-900000000001-39@2026-11-28T09:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "d1d5"
+    ],
+    "pv_san": [
+     "Rxd5"
+    ],
+    "missed": true
+   },
+   "last": {
+    "ok": true,
+    "answer": "d5",
+    "expected": "threat",
+    "secs": 9,
+    "at": "2026-11-28T09:00:00.000Z",
+    "id": "thr-900000000001-39@2026-11-28T09:00:00.000Z",
+    "kind": "hanging",
+    "pv": [
+     "d1d5"
+    ],
+    "pv_san": [
+     "Rxd5"
+    ],
+    "missed": true
+   },
+   "n": 1,
+   "updatedAt": "2026-11-28T09:00:00.000Z",
+   "history": [
+    {
+     "ok": true,
+     "answer": "d5",
+     "expected": "threat",
+     "secs": 9,
+     "at": "2026-11-28T09:00:00.000Z",
+     "id": "thr-900000000001-39@2026-11-28T09:00:00.000Z",
+     "kind": "hanging",
+     "pv": [
+      "d1d5"
+     ],
+     "pv_san": [
+      "Rxd5"
+     ],
+     "missed": true
+    }
+   ]
+  }
+ },
+ "records": {
+  "thr-900000000001-15": {
+   "id": "thr-900000000001-15",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 15,
+   "expected": "threat",
+   "kind": "fork",
+   "pv": [
+    "b4c2",
+    "e1d1",
+    "c2a1"
+   ],
+   "pv_san": [
+    "Nxc2+",
+    "Kd1",
+    "Nxa1"
+   ],
+   "squares": [],
+   "kind_label": "fork",
+   "missed": true
+  },
+  "thr-900000000001-17": {
+   "id": "thr-900000000001-17",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 17,
+   "expected": "none",
+   "kind": null,
+   "pv": [],
+   "pv_san": [],
+   "squares": [],
+   "kind_label": null,
+   "missed": false
+  },
+  "thr-900000000001-19": {
+   "id": "thr-900000000001-19",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 19,
+   "expected": "threat",
+   "kind": "mate",
+   "pv": [
+    "d8d1"
+   ],
+   "pv_san": [
+    "Rd1#"
+   ],
+   "squares": [],
+   "kind_label": "mate",
+   "missed": true
+  },
+  "thr-900000000001-21": {
+   "id": "thr-900000000001-21",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 21,
+   "expected": "none",
+   "kind": null,
+   "pv": [],
+   "pv_san": [],
+   "squares": [],
+   "kind_label": null,
+   "missed": false
+  },
+  "thr-900000000001-23": {
+   "id": "thr-900000000001-23",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 23,
+   "expected": "threat",
+   "kind": "hanging",
+   "pv": [
+    "b7e4",
+    "g1f1",
+    "e4b1"
+   ],
+   "pv_san": [
+    "Bxe4",
+    "Kf1",
+    "Bb1"
+   ],
+   "squares": [],
+   "kind_label": "hanging piece",
+   "missed": true
+  },
+  "thr-900000000001-25": {
+   "id": "thr-900000000001-25",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 25,
+   "expected": "free",
+   "kind": "hanging",
+   "pv": [
+    "d1d5"
+   ],
+   "pv_san": [
+    "Rxd5"
+   ],
+   "squares": [],
+   "kind_label": "hanging piece",
+   "missed": false
+  },
+  "thr-900000000001-27": {
+   "id": "thr-900000000001-27",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 27,
+   "expected": "threat",
+   "kind": "attack",
+   "pv": [
+    "b5b4",
+    "g1f1",
+    "e5c3"
+   ],
+   "pv_san": [
+    "b4",
+    "Kf1",
+    "Bxc3"
+   ],
+   "squares": [],
+   "kind_label": "attack",
+   "missed": true
+  },
+  "thr-900000000001-29": {
+   "id": "thr-900000000001-29",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 29,
+   "expected": "none",
+   "kind": null,
+   "pv": [],
+   "pv_san": [],
+   "squares": [],
+   "kind_label": null,
+   "missed": false
+  },
+  "thr-900000000001-31": {
+   "id": "thr-900000000001-31",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 31,
+   "expected": "threat",
+   "kind": "capture",
+   "pv": [
+    "f3g4",
+    "f6g4",
+    "e2g4"
+   ],
+   "pv_san": [
+    "Bxg4",
+    "Nxg4",
+    "Nxg4"
+   ],
+   "squares": [],
+   "kind_label": "capture",
+   "missed": true
+  },
+  "thr-900000000001-33": {
+   "id": "thr-900000000001-33",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 33,
+   "expected": "free",
+   "kind": "hanging",
+   "pv": [
+    "c2b4"
+   ],
+   "pv_san": [
+    "Nxb4"
+   ],
+   "squares": [],
+   "kind_label": "hanging piece",
+   "missed": false
+  },
+  "thr-900000000001-35": {
+   "id": "thr-900000000001-35",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 35,
+   "expected": "threat",
+   "kind": "fork",
+   "pv": [
+    "e5f3",
+    "g1g2",
+    "f3e1"
+   ],
+   "pv_san": [
+    "Nf3+",
+    "Kg2",
+    "Nxe1+"
+   ],
+   "squares": [],
+   "kind_label": "fork",
+   "missed": true
+  },
+  "thr-900000000001-37": {
+   "id": "thr-900000000001-37",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 37,
+   "expected": "none",
+   "kind": null,
+   "pv": [],
+   "pv_san": [],
+   "squares": [],
+   "kind_label": null,
+   "missed": false
+  },
+  "thr-900000000001-39": {
+   "id": "thr-900000000001-39",
+   "game": "900000000001",
+   "date": "2026-11-29",
+   "ply": 39,
+   "expected": "threat",
+   "kind": "hanging",
+   "pv": [
+    "d1d5"
+   ],
+   "pv_san": [
+    "Rxd5"
+   ],
+   "squares": [],
+   "kind_label": "hanging piece",
+   "missed": true
+  }
+ },
+ "queue": {
+  "2026-12-01": 10
+ }
+}
