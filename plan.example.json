@@ -40,12 +40,6 @@
   "partial_min_share": 1.0,
   "paused_slots": [
     {
-      "name": "Threat quiz ×10",
-      "aliases": [],
-      "body": "@threat_quiz",
-      "category": "puzzles"
-    },
-    {
       "name": "Tactic or not? ×10",
       "aliases": [
         "Forcing scan ×10"
@@ -96,7 +90,8 @@
       "(moved from {day})"
     ],
     "override": [
-      "Changed by hand"
+      "Changed by hand",
+      "Weakness round"
     ],
     "paused": [
       "Paused"
@@ -156,11 +151,10 @@
     "game3": "Only play a third game after going over the first two. Pick one decision to improve.",
     "ck": "Solve ten new tasks in the assigned round. Mark the round complete when you finish.",
     "book": "Write down the full line before checking the solution. Replay missed positions on a board.",
-    "board_drills": "Chess Coach Board → Puzzles → Solve. Do all six before Chess King.\n1. Threats → up to 10 cards. Find the threat or select No threat.\n2. Tactic or not? → up to 10 cards. Choose Tactic or No tactic and play the line if there is one.\n3. Safety → up to 10 cards. Choose Safe or Unsafe and identify what you would lose.\n4. From your games → finish today's queue (reviews plus up to 10 new cards).\n5. Endgames → today's cards (up to 10). Play out each ending against the engine to keep the win or hold the draw.\n6. Line vision → today's cards (up to 10). Read the moves and picture the position. Tap the hanging piece, or tap the best move's start square and then its destination.\nWhy: Practice spotting threats and calculating replies before you know the topic.",
-    "threat_quiz": "Chess Coach Board → Puzzles → Solve → Threats → 10 cards. Select the threatened piece or square, your king for mate, or No threat.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nExplain what changed after the opponent's last move.",
-    "forcing_scan": "Chess Coach Board → Puzzles → Solve → Tactic or not? → 10 cards. Choose Tactic or No tactic, then play the line if you see one.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nCheck forcing replies before committing to a combination.",
-    "safety_check": "Chess Coach Board → Puzzles → Solve → Safety → 10 cards. Choose Safe or Unsafe. If unsafe, select the piece you lose or your king for mate.\nDo the three board drills (Threats, Tactic or not?, Safety) before Chess King. No topic is given here, like in a real game.\nLook for checks and captures after the proposed move.",
-    "mistake_deck": "Chess Coach Board → Puzzles → Solve → From your games → finish today's queue (reviews plus up to 10 new cards).",
+    "board_drills": "Chess Coach Board → Today. Do all five before Chess King.\n1. Tactic or not? → Choose Tactic or No tactic. If you see a tactic, play the line.\n2. Safety → Choose Safe or Unsafe. If unsafe, select the piece you lose or your king for mate. After a miss, play the opponent's reply.\n3. From your games → Finish today's reviews and new cards. After a wrong first try, play the opponent's reply.\n4. Endgames → Play out each ending against the engine to keep the win or hold the draw.\n5. Line vision → Picture the position after the moves without moving the pieces. Tap the best move's start and end squares.\nWhy: Practice spotting tactics and calculating replies before you know the topic.",
+    "forcing_scan": "Chess Coach Board → Today → Tactic or not? → Choose Tactic or No tactic. If you see a tactic, play the line.\nDo the two board drills (Tactic or not?, Safety) before Chess King.\nWhy: Check forcing replies before committing to a combination.",
+    "safety_check": "Chess Coach Board → Today → Safety → Choose Safe or Unsafe. If unsafe, select the piece you lose or your king for mate. After a miss, play the opponent's reply.\nDo the two board drills (Tactic or not?, Safety) before Chess King.\nWhy: Look for checks and captures after the proposed move.",
+    "mistake_deck": "Chess Coach Board → Today → From your games → Finish today's reviews and new cards. After a wrong first try, play the opponent's reply.",
     "ck_mate_defense": "Solve ten mate-defense tasks in Chess King. Find the threat and compare each legal defense."
   },
   "templates": {
@@ -334,5 +328,6 @@
       "name": "Course: Rook endings practice",
       "body": "Repeat the last exercise from both sides."
     }
-  }
+  },
+  "course_8_after_ect_2": true
 }

@@ -19,7 +19,9 @@ from add_days import (
     BASE,
     CK_CARRY,
     LOG_PATH,
+    MATE_DEFENSE_TEXT,
     PLAN_PATH,
+    POOL_MARKERS,
     SLOTS_PATH,
     STATE_PATH,
     TEMPLATE_BY_WEEKDAY,
@@ -36,9 +38,11 @@ from add_days import (
     run_reminders,
     save_json,
     settings,
+    slot_names,
     take_carry,
     to_row,
 )
+from courses import courses, only, separate, turns
 
 CK_RESULT_PATH = os.path.join(BASE, "ck_result.json")
 DELETED_DIR = os.path.join(BASE, "deleted")
@@ -48,10 +52,6 @@ CK_SNIPPET_PATH = os.path.join(BASE, "out", "ck_snippet.js")
 CK_MISSES_SNIPPET_PATH = os.path.join(BASE, "out", "ck_misses_snippet.js")
 CK_ATTEMPTS_PATH = os.path.join(BASE, "ck_attempts.json")
 CK_MISSES_PATH = os.path.join(BASE, "ck_misses.json")
-EXTERNAL_CARDS_PATH = os.path.join(
-    os.path.expanduser(os.environ.get("CHESS_DATA_DIR") or "~/Library/Application Support/Chess Coach Board/data"),
-    "puzzles", "external.jsonl",
-)
 STUDY_LOG_PATH = os.path.join(BASE, "study_log.json")
 HEALTH_PATH = os.path.join(BASE, "batch_health.json")
 CATCHUP_PENDING_PATH = os.path.join(BASE, "catchup_pending.jsonl")
@@ -84,17 +84,10 @@ RESULT_REASONS = {
     "50move": "50-move rule",
 }
 
-ATTACK_COURSE = 24
-ATTACK_CHAPTERS = {1, 51, 69, 80, 90, 109}
-ALL_ATTACK_COURSE = 26
-ALL_ATTACK_CHAPTERS = (1, 18, 30, 39, 50, 69)
-ALL_ATTACK_LESSONS = 64
-ALL_ATTACK_INSTRUCTION = "Elementary Chess Tactics 2 → Test → tick all chapters"
-DEFENSE_COURSE = 98
-DEFENSE_LEVEL_LESSONS = {1: 52, 2: 53, 3: 57, 4: 58}
-MATE_DEFENSE_LESSONS = {42: [85, 86, 87, 88, 89, 90, 91], 104: [3, 4, 5, 6, 7], 9: [3, 4, 5, 6]}
-COUNT_POOL_ORDER = ("attack", "defense", "any")
-UPCOMING_POOL_ORDER = ("attack", "defense")
+ALL_CHAPTERS = " → Test → tick all chapters"
+BEFORE_MOVING = "Before moving: list every check, capture and threat; for a capture, count the attackers again."
+CHECK_FIRST = "Before blocking, check: does this move also stop the other threats?"
+FINISH = "When solved, tick this item."
 DEFAULT_ROUND_SIZE = 10
 CLEAN_SCORE = 1.0
 MISS_SCORE = 0.6
@@ -102,13 +95,15 @@ DECK_SCORE = 0.7
 MISS_BATCH = 25
 LOOKBACK_DAYS = 14
 BY_HAND_MARK = "(ticked by hand)"
+CHECKED_AFTER_TICK = "Checked after your tick"
+TICK_WAIT = datetime.timedelta(minutes=60)
 NOTHING_FOUND = "nothing found in the records"
 
 NOTHING_TO_CLOSE = "games: no unclosed day to check"
 RERUN = "then rerun the overnight close"
 LOG_LINE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) (.*)$")
-LOCK_SKIPPED = re.compile(r"^(ck-now|apply_plan|plan_week|save_stats): ingest lock held > 12 min \(waited \d+s\), skipped$")
-HEALTH_RULES = (
+LOCK_SKIPPED = re.compile(r"^(ck-now|board-now|apply_plan|plan_week): ingest lock held > 12 min \(waited \d+s\), skipped$")
+COMMON_HEALTH_RULES = (
     (
         re.compile(r"^close_day apply: ingest lock held > 12 min \(waited \d+s\), continuing$"),
         "Ingest lock",
@@ -137,11 +132,6 @@ HEALTH_RULES = (
     ),
     (re.compile(r"^ck: skipped \((.*)\), Chess King"), "Chess King readout", "Rerun the overnight close ({1})"),
     (
-        re.compile(r"^ck-attack: not read \((.*)\)$"),
-        "Chess King course 26",
-        "The next close will retry Elementary Chess Tactics 2 ({1})",
-    ),
-    (
         re.compile(r"^ck-mate: not read \((.*)\)$"),
         "Chess King mate lessons",
         "Tick the mate item by hand if done, or rerun the overnight close ({1})",
@@ -152,14 +142,9 @@ HEALTH_RULES = (
         "Settle the mate item of the closing day by hand; the mate lessons were not seeded before this run ({1})",
     ),
     (
-        re.compile(r"^ck-deck: failed \((.*)\)$"),
-        "Chess King deck",
-        "Check write access to the board's puzzles folder and rerun ck-deck ({1})",
-    ),
-    (
-        re.compile(r"^ck-deck: [^,]+, (?:\d+ skipped, )?(\d+ missing on the board: .+)$"),
-        "Chess King deck",
-        "Check the Chess Coach Board deck and rerun ck-deck ({1})",
+        re.compile(r"^ck-mate: (\d{1,2}/\d{1,2}(?:\(\w+\))?) .* -> left open \((\d+/\d+ solved, \d+ later)\)$"),
+        "Chess King mate item",
+        "Tick or delete the Mate defense item of {1} by hand ({2}): the readout can't tell which day the later solves belong to",
     ),
     (
         re.compile(r"^games: (\S+) has (\d+) rapid game\(s\) with no item: (.*)$"),
@@ -167,16 +152,6 @@ HEALTH_RULES = (
         "Add an extra game item for {1} and note its result: {3}",
     ),
     (re.compile(r"^games: skipped"), "Chess.com games", "The next overnight close checks again; rerun it to check now"),
-    (
-        re.compile(r"^Stats snapshot: fetch failed \((.+)\), using (\d{4}-\d{2}-\d{2}\.json) \(((?:1[4-9]|[2-9]\d|\d{3,}) days old)\)$"),
-        "Stats snapshot",
-        "not refreshed ({1}); still using {2}, {3}",
-    ),
-    (
-        re.compile(r"^Stats snapshot: fetch failed \((.+)\), no snapshot found$"),
-        "Stats snapshot",
-        "not refreshed ({1}); no snapshot found",
-    ),
     (
         re.compile(r"^catchup: (\S+ \S+): ((?:skipped|failed): .+)$"),
         "Rapid game note",
@@ -228,22 +203,20 @@ HEALTH_RULES = (
         "The mixed-defense pool needs attention: {1}. Mixed rounds fall back to the other topic or to All topics; choosing another source is a decision for the weekly check",
     ),
     (
-        re.compile(r"^defense: (Defending From Mate is used up after Level 4; .*)$"),
-        "Chess King defense used up",
-        "{1}. Defense slots take mixed defense rounds; choosing another defense source is a decision for the weekly check",
-    ),
-    (
         re.compile(r"^shift: course order: (.*)$"),
         "Course order",
         "Put the chapters back in order by hand ({1})",
     ),
     (re.compile(r"^close_day apply error: (.*)$"), "Close script error", "Check run.log ({1})"),
 )
-WEEKLY_HEALTH_STEPS = {step for _, step, fix in HEALTH_RULES if "weekly check" in fix}
 
 BLOCK_BREAK = re.compile(r"\n\n(?=\[)")
 URL = re.compile(r"https?://\S+")
 CHAPTER = re.compile(r"^(.+?) · (\d+)\. ")
+BOOK_TITLE = re.compile(
+    r"Lesson: Chess Coach Board · Books, (.+) \((?:problems (\d+)[–-](\d+) of \d+|the missed ones again)\)"
+    r"|Extra: Book re-solve · problems you missed: (\d+[–-]\d+(?:, *\d+[–-]\d+)*)"
+)
 
 UV = os.path.expanduser(os.environ.get("UV") or "uv")
 ANALYSIS_PROJECT = os.path.expanduser(os.environ.get("ANALYSIS_PROJECT") or os.path.join(os.path.dirname(BASE), "chess-coach-board"))
@@ -266,66 +239,140 @@ BAND_STEP = 10
 EXTRA_NOTE = "Extra round: solved on {day} beyond the plan."
 NO_BAND = "No difficulty band: the Chess King readout had no points for these tasks."
 BOARD_TEXT = "@board_drills"
-THREAT_TEXT = "@threat_quiz"
 WEEKLY_TEXT = "@weekly_check"
 SAFETY_TEXT = "@safety_check"
-MATE_DEFENSE_TEXT = "@ck_mate_defense"
 DECK_TEXT = "@mistake_deck"
-CK_BOARD_PREFIX = "external:ck-"
 SCAN_TEXT = "@forcing_scan"
 ENDGAME_TEXT = "@endgames"
 LINES_TEXT = "@line_vision"
 QUIZ_GOAL = 10
+LINE_PLIES = (7, 6, 5, 4, 3)
 QUIZ_SIDES = {
-    "threat": "threat", "none": "no threat", "free": "free piece",
     "unsafe": "unsafe", "safe": "safe",
     "tactic": "tactic", "no_tactic": "no tactic",
     "win": "win", "draw": "draw",
-    "hanging": "hanging piece", "reply": "best move",
+    **{plies: f"{plies} half-moves" for plies in LINE_PLIES},
 }
 MISSED_LISTED = 3
-THREAT_KINDS = {"mate": "mate", "fork": "fork", "hanging": "takes", "capture": "takes", "attack": "attacks", "promotion": "promotes"}
 
 PIECE_NAMES = {"K": "King", "Q": "Queen", "R": "Rook", "B": "Bishop", "N": "Knight"}
 SAN_MOVE = re.compile(r"([KQRBN])?[a-h]?[1-8]?(x)?([a-h][1-8])(?:=([QRBN]))?")
 CASTLING = {"O-O", "O-O-O", "0-0", "0-0-0"}
 
+CK_POOL_COUNTS = r"""    const overBudget = () => Date.now() - started - mateTime > POOL_BUDGET_MS;
+    const countNew = (tasks, counts = {}) => {
+      for (const task of tasks) {
+        const points = Number(task.totalPoints ?? NaN);
+        if (task.isSolved || !Number.isFinite(points)) continue;
+        const band = Math.floor(points / POOL_BAND) * POOL_BAND;
+        counts[band] = (counts[band] || 0) + 1;
+      }
+      return counts;
+    };
+    const scans = {};
+    scans[topicsPage.scan] = null;
+    scans[topicsPage.scan + 'Error'] = null;
+    try {
+      const counts = {};
+      const chapters = {};
+      let lessons = 0;
+      for (const leaf of leaves[topicsPage.course]) {
+        const chapter = chapters[leaf.chapter] ||= {};
+        if (leaf.total && leaf.solved >= leaf.total) continue;
+        if (overBudget()) throw new Error(`pool count stopped after ${POOL_BUDGET_MS / 1000} s`);
+        const list = await taskList(topicsPage.course, leaf.lesson);
+        countNew(list, counts);
+        countNew(list, chapter);
+        lessons += 1;
+      }
+      scans[topicsPage.scan] = { new: counts, lessons, chapters };
+    } catch (e) {
+      scans[topicsPage.scan + 'Error'] = String((e && e.message) || e);
+    }
+    const reusable = (entry, leaf, inventory) => {
+      if (!entry || entry.solved !== leaf.solved || !entry.new) return false;
+      if (!inventory) return true;
+      return entry.total === leaf.total && typeof entry.new === 'object' && !Array.isArray(entry.new) &&
+        Object.entries(entry.new).every(([band, count]) => /^-?\d+$/.test(band) &&
+          Number(band) % POOL_BAND === 0 && Number.isInteger(count) && count >= 0);
+    };
+    const countBands = async (page, pool) => {
+      const { course, cache } = page;
+      const inventory = page.kind === 'band';
+      if (inventory) courseDeadline = Math.min(Date.now() + POOL_BUDGET_MS, stopAt);
+      try {
+        const pending = [];
+        for (const leaf of leaves[course]) {
+          const { lesson, chapter, solved, total } = leaf;
+          if (!inventory && !page.chapters.includes(chapter)) continue;
+          const entry = { chapter, solved, total, new: null };
+          pool.lessons[lesson] = entry;
+          const list = taskLists.get(`${course}/${lesson}`);
+          const cached = cache[lesson];
+          if (solved >= total) entry.new = {};
+          else if (list) entry.new = countNew(list);
+          else if (reusable(cached, leaf, inventory)) entry.new = cached.new;
+          else pending.push(leaf);
+        }
+        for (const leaf of pending) {
+          if (inventory ? remaining() <= 0 : overBudget()) break;
+          pool.lessons[leaf.lesson].new = countNew(await lessonTasks(leaf));
+        }
+        return null;
+      } catch (e) {
+        if (inventory && remaining() <= 0) return null;
+        return String((e && e.message) || e);
+      }
+    };
+    const themePool = scans[themesPage.scan] = { chapters: themesPage.chapters, lessons: {} };
+    scans[themesPage.scan + 'Error'] = await countBands(themesPage, themePool);"""
+
+CK_BAND_COUNTS = r"""    for (const page of separate) {
+      if (page.kind !== 'band') continue;
+      const pool = scans[page.scan] = { lessons: {} };
+      scans[page.scan + 'Error'] = errors[page.course] || await countBands(page, pool);
+    }"""
+
+
 CK_SNIPPET = r"""(async () => {
+  const started = Date.now();
+  const stopAt = started + 100000;
   const FULL = __FULL__;
   const KNOWN = __KNOWN__;
   const RANGES = __RANGES__;
   const MISSES = __MISSES__;
   const DECK_SCORE = __DECK_SCORE__;
-  const ATTACK_CHAPTERS = __ATTACK_CHAPTERS__;
-  const ATTACK_CACHE = __ATTACK_CACHE__;
-  const POOL_COURSE = 98;
-  const ATTACK_COURSE = __ATTACK_COURSE__;
-  const COURSES = [ATTACK_COURSE, POOL_COURSE];
-  const ALL_ATTACK = __ALL_ATTACK__;
-  const MATE_LESSONS = new Map(__MATE_DEFENSE_LESSONS__);
-  const ALL_COURSES = [...COURSES, ...MATE_LESSONS.keys()];
-  const SKIPPED_SUBTREES = { 98: [59] };
+  const PAGES = __PAGES__;
+  const byCourse = new Map(PAGES.map(page => [page.course, page]));
+  const themesPage = PAGES.find(page => page.kind === 'themes');
+  const topicsPage = PAGES.find(page => page.kind === 'topics');
+  const COURSES = [themesPage.course, topicsPage.course];
+  const mates = new Map(PAGES.filter(page => page.kind === 'mate').map(page => [page.course, page.lessons]));
+  const ALL_COURSES = [...COURSES, ...mates.keys()];
+  const separate = PAGES.filter(page => page.field);
+  const separateCourses = separate.map(page => page.course);
+  const strictCourses = separate.filter(page => page.strict).map(page => page.course);
   const POOL_BAND = 10;
   const POOL_BUDGET_MS = 25000;
   const TIMEOUT_MS = 15000;
   const LINE_MOVES = 3;
   const REFUTATION_MOVES = 4;
-  const started = Date.now();
   try {
-    let attackDeadline;
-    const remaining = () => attackDeadline - Date.now();
+    let courseDeadline;
+    const remaining = () => courseDeadline - Date.now();
     const timeout = course => {
-      if (course !== ALL_ATTACK.course) return TIMEOUT_MS;
+      if (!separateCourses.includes(course)) return TIMEOUT_MS;
       const left = remaining();
-      if (left <= 0) throw new Error('course 26 read budget exhausted');
+      if (left <= 0) throw new Error(`course ${course} read budget exhausted`);
       return Math.min(TIMEOUT_MS, left);
     };
     const pages = new Map();
     const coursePage = async course => {
       if (!pages.has(course)) {
         const options = { credentials: 'same-origin' };
-        if (course === ALL_ATTACK.course) {
-          attackDeadline = Date.now() + POOL_BUDGET_MS;
+        if (separateCourses.includes(course)) {
+          courseDeadline = Date.now() + POOL_BUDGET_MS;
+          if (strictCourses.includes(course)) courseDeadline = Math.min(courseDeadline, stopAt);
           options.signal = AbortSignal.timeout(timeout(course));
         }
         const html = await (await fetch(`/learning/course/${course}`, options)).text();
@@ -344,28 +391,28 @@ CK_SNIPPET = r"""(async () => {
     const locked = [];
     let mateError = null;
     let mateTime = 0;
-    let allAttackError = null;
+    const errors = Object.fromEntries(separateCourses.map(course => [course, null]));
     for (const course of ALL_COURSES) {
       const before = Date.now();
       try {
         if ((await coursePage(course)).access === false) locked.push(course);
       } catch (e) {
-        if (FULL || MISSES.length || !MATE_LESSONS.has(course)) throw e;
+        if (FULL || MISSES.length || !mates.has(course)) throw e;
         if (mateError === null) mateError = String((e && e.message) || e);
       }
-      if (MATE_LESSONS.has(course)) mateTime += Date.now() - before;
+      if (mates.has(course)) mateTime += Date.now() - before;
     }
     if (locked.length) return JSON.stringify({ ok: false, reason: 'signed out', error: `signed out: isFullCourseAccess is false on course ${locked.join(', ')}` });
     const vm = Array.from(document.querySelectorAll('[data-bind]'))
       .map(el => { try { return ko.contextFor(el).$root; } catch (e) { return null; } })
       .find(root => root && typeof root.loadLesson === 'function');
-    if (!vm) throw new Error('Chess King view model not found; open https://learn.chessking.com/learning/course/98/tasks');
+    if (!vm) throw new Error(`Chess King view model not found; open https://learn.chessking.com/learning/course/${topicsPage.course}/tasks`);
     const fetchTask = (course, lesson, task, listOnly) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`fetchTask timeout ${course}/${lesson}/${task}`)), timeout(course));
       try {
         vm.tC.fetchTask(course, lesson, task, 'practice', listOnly, data => {
           clearTimeout(timer);
-          if (course === ALL_ATTACK.course && remaining() <= 0) reject(new Error('course 26 read budget exhausted'));
+          if (separateCourses.includes(course) && remaining() <= 0) reject(new Error(`course ${course} read budget exhausted`));
           else resolve(data);
         });
       } catch (e) {
@@ -380,26 +427,35 @@ CK_SNIPPET = r"""(async () => {
       return page.items;
     };
     const leafLessons = (course, nodes, chapter, out, captions = []) => {
+      const page = byCourse.get(course);
       for (const node of nodes) {
-        if ((SKIPPED_SUBTREES[course] || []).includes(node.item.id)) continue;
-        const top = chapter === null && node.item.id !== 0 ? node.item.id : chapter;
-        const trail = node.item.id !== 0 && node.item.caption ? [...captions, node.item.caption] : captions;
+        if (page.skip.includes(node.item.id)) continue;
+        const root = node.item.id === 0 || node.item.id === page.root;
+        const top = chapter === null && !root ? node.item.id : chapter;
+        const trail = !root && node.item.caption ? [...captions, node.item.caption] : captions;
         if (node.subItems && node.subItems.length) leafLessons(course, node.subItems, top, out, trail);
-        else if (!MATE_LESSONS.has(course) || MATE_LESSONS.get(course).includes(node.item.id)) {
-          out.push({ course, lesson: node.item.id, chapter: top, solved: (node.tasksCount || {}).solved || 0, total: (node.tasksCount || {}).total || 0, theme: trail.join(' › ') });
+        else if (!mates.has(course) || mates.get(course).includes(node.item.id)) {
+          const counts = node.tasksCount || {};
+          out.push({ course, lesson: node.item.id, chapter: top, solved: strictCourses.includes(course) ? counts.solved : counts.solved || 0,
+            total: counts.total || 0, theme: trail.join(' › ') });
         }
       }
       return out;
     };
+    const totals = {};
     const courseLeaves = async course => {
       const leaves = leafLessons(course, await courseItems(course), null, []);
-      if (course !== ALL_ATTACK.course) return leaves;
-      const selected = leaves.filter(leaf => ALL_ATTACK.chapters.includes(leaf.chapter));
-      if (selected.length !== ALL_ATTACK.lessons || new Set(selected.map(leaf => leaf.lesson)).size !== selected.length ||
-          !ALL_ATTACK.chapters.every(id => selected.some(leaf => leaf.chapter === id)) ||
-          selected.some(leaf => leaf.lesson < 2 || leaf.lesson > 77 || !leaf.total || leaf.solved > leaf.total)) {
-        throw new Error('incomplete course 26 lesson tree');
+      const page = byCourse.get(course);
+      if (!page.field) return leaves;
+      const selected = page.strict ? leaves : leaves.filter(leaf => page.chapters.includes(leaf.chapter));
+      if (selected.length !== page.lessons || new Set(selected.map(leaf => leaf.lesson)).size !== selected.length ||
+          !page.chapters.every(id => selected.some(leaf => leaf.chapter === id)) ||
+          selected.some(leaf => !page.chapters.includes(leaf.chapter) || !Number.isInteger(leaf.lesson) ||
+            leaf.lesson < page.first || leaf.lesson > page.last ||
+            !Number.isInteger(leaf.total) || leaf.total <= 0 || !Number.isInteger(leaf.solved) || leaf.solved < 0 || leaf.solved > leaf.total)) {
+        throw new Error(`incomplete course ${course} lesson tree`);
       }
+      if (page.kind === 'chapters') totals[course] = Object.fromEntries(selected.map(leaf => [`${course}/${leaf.lesson}`, leaf.total]));
       return selected;
     };
     const taskLists = new Map();
@@ -407,19 +463,29 @@ CK_SNIPPET = r"""(async () => {
       const key = `${course}/${lesson}`;
       if (!taskLists.has(key)) {
         const { taskList } = await fetchTask(course, lesson, -1, true);
-        if ((course === ALL_ATTACK.course || (!FULL && !MISSES.length && MATE_LESSONS.has(course))) && !Array.isArray(taskList)) throw new Error(`task list missing: ${key}`);
+        if ((separateCourses.includes(course) || (!FULL && !MISSES.length && mates.has(course))) && !Array.isArray(taskList)) throw new Error(`task list missing: ${key}`);
         taskLists.set(key, taskList || []);
       }
       return taskLists.get(key);
     };
+    const strictSolved = new Map(strictCourses.map(course => [course, new Set()]));
     const lessonTasks = async leaf => {
       const list = await taskList(leaf.course, leaf.lesson);
-      if (leaf.course === ALL_ATTACK.course) {
+      if (separateCourses.includes(leaf.course)) {
         const solved = list.filter(task => task.isSolved);
         if (list.length !== leaf.total || solved.length !== leaf.solved ||
             new Set(list.map(task => Number(task.id))).size !== list.length ||
-            solved.some(task => !Number.isInteger(Number(task.id)) || !Number.isFinite(Number(task.progress)))) {
+            solved.some(task => task.id == null || task.progress == null ||
+              !Number.isInteger(Number(task.id)) || !Number.isFinite(Number(task.progress)))) {
           throw new Error(`incomplete task list: ${leaf.course}/${leaf.lesson}`);
+        }
+        const ids = strictSolved.get(leaf.course);
+        if (ids) {
+          for (const task of solved) {
+            const id = Number(task.id);
+            if (ids.has(id)) throw new Error(`duplicate course ${leaf.course} task: ${id}`);
+            ids.add(id);
+          }
         }
       }
       return list;
@@ -431,7 +497,7 @@ CK_SNIPPET = r"""(async () => {
         const data = await fetchTask(course, lesson, id, false);
         const doc = new DOMParser().parseFromString(data.task.content, 'text/xml');
         const line = doc.querySelector('record > line');
-        if (!line && (course === ALL_ATTACK.course || (!FULL && !MISSES.length && MATE_LESSONS.has(course)))) throw new Error(`task line missing: ${key}`);
+        if (!line && (separateCourses.includes(course) || (!FULL && !MISSES.length && mates.has(course)))) throw new Error(`task line missing: ${key}`);
         const moves = [];
         const refutations = [];
         for (const node of line ? Array.from(line.children) : []) {
@@ -454,13 +520,22 @@ CK_SNIPPET = r"""(async () => {
     };
     const score = task => Math.round((Number(task.progress) || 0) * 100) / 100;
     const at = new Date().toISOString();
+    const fields = counts => {
+      const out = {};
+      for (const { course, kind, field } of separate) {
+        if (counts) out[field] = counts[course];
+        out[field + 'Error'] = errors[course];
+        if (kind === 'chapters') out[field + 'Totals'] = totals[course] ?? null;
+      }
+      return out;
+    };
     if (FULL) {
       const lessons = {};
-      for (const course of [...ALL_COURSES, ALL_ATTACK.course]) {
+      for (const course of [...ALL_COURSES, ...separateCourses]) {
         const batch = {};
         try {
           for (const leaf of await courseLeaves(course)) {
-            if (!leaf.solved && course !== ALL_ATTACK.course) continue;
+            if (!leaf.solved && !separateCourses.includes(course)) continue;
             const solved = {};
             if (leaf.solved) {
               for (const task of await lessonTasks(leaf)) if (task.isSolved) solved[Number(task.id)] = score(task);
@@ -470,11 +545,11 @@ CK_SNIPPET = r"""(async () => {
           timeout(course);
           Object.assign(lessons, batch);
         } catch (e) {
-          if (course !== ALL_ATTACK.course) throw e;
-          allAttackError = String((e && e.message) || e);
+          if (!separateCourses.includes(course)) throw e;
+          errors[course] = String((e && e.message) || e);
         }
       }
-      return JSON.stringify({ ok: true, full: true, at, lessons, allAttackError });
+      return JSON.stringify({ ok: true, full: true, at, lessons, ...fields() });
     }
     const themes = {};
     if (MISSES.length) {
@@ -484,38 +559,41 @@ CK_SNIPPET = r"""(async () => {
       }
       const misses = [];
       const failed = [];
-      const other = [], attack = [];
-      MISSES.forEach(([course], index) => (course === ALL_ATTACK.course ? attack : other).push(index));
-      for (const index of [...other, ...attack]) {
+      const order = Array.from(MISSES.keys());
+      order.sort((a, b) => separateCourses.indexOf(MISSES[a][0]) - separateCourses.indexOf(MISSES[b][0]));
+      for (const index of order) {
         const [course, lesson, id] = MISSES[index];
-        if (MATE_LESSONS.has(course) && !(`${course}/${lesson}` in captions)) continue;
+        if (mates.has(course) && !(`${course}/${lesson}` in captions)) continue;
         try {
-          if (course === ALL_ATTACK.course) {
-            if (allAttackError) throw new Error(allAttackError);
+          if (separateCourses.includes(course)) {
+            if (errors[course]) throw new Error(errors[course]);
             if (!pages.has(course)) {
               for (const leaf of await courseLeaves(course)) captions[`${course}/${leaf.lesson}`] = leaf.theme;
             }
-            if (!(`${course}/${lesson}` in captions)) throw new Error('unknown course 26 lesson');
+            if (!(`${course}/${lesson}` in captions)) throw new Error(`unknown course ${course} lesson`);
           }
           misses[index] = { course, lesson, id, task: await taskRecord(course, lesson, id) };
           themes[`${course}/${lesson}`] = captions[`${course}/${lesson}`] || null;
         } catch (e) {
           const message = String((e && e.message) || e);
           failed.push([course, lesson, id, message]);
-          if (course === ALL_ATTACK.course) allAttackError = message;
+          if (separateCourses.includes(course)) errors[course] = message;
           else if (message.startsWith('fetchTask timeout')) break;
         }
       }
-      if (allAttackError) {
-        for (const key of Object.keys(themes)) if (key.startsWith(`${ALL_ATTACK.course}/`)) delete themes[key];
-        for (const miss of misses.filter(m => m.course === ALL_ATTACK.course)) failed.push([miss.course, miss.lesson, miss.id, allAttackError]);
+      for (const course of separateCourses) {
+        if (!errors[course]) continue;
+        for (const key of Object.keys(themes)) if (key.startsWith(`${course}/`)) delete themes[key];
+        for (const miss of misses.filter(m => m.course === course)) failed.push([course, miss.lesson, miss.id, errors[course]]);
       }
-      return JSON.stringify({ ok: true, at, misses: misses.filter(m => !allAttackError || m.course !== ALL_ATTACK.course), failed, themes });
+      return JSON.stringify({ ok: true, at, misses: misses.filter(m => !errors[m.course]), failed, themes });
     }
     const fresh = [];
     const leaves = {};
     const readFresh = async (course, solves, captions) => {
-      const known = new Set(Object.entries(KNOWN).filter(([key]) => key.startsWith(`${course}/`)).flatMap(([, ids]) => ids));
+      const seen = Object.entries(KNOWN).filter(([key]) => key.startsWith(`${course}/`));
+      const known = new Set(seen.flatMap(([, ids]) => ids));
+      const withRecords = byCourse.get(course).kind !== 'chapters' || seen.length > 0;
       leaves[course] = await courseLeaves(course);
       for (const leaf of leaves[course]) {
         if (leaf.solved === (KNOWN[`${course}/${leaf.lesson}`] || []).length) continue;
@@ -524,8 +602,8 @@ CK_SNIPPET = r"""(async () => {
           if (!task.isSolved || known.has(id)) continue;
           const progress = score(task);
           const points = Number(task.totalPoints || NaN);
-          const solve = { course, lesson: leaf.lesson, chapter: leaf.chapter, id, progress, points: Number.isFinite(points) ? points : null, line: progress < 1 ? await mainLine(course, leaf.lesson, id) : null };
-          if (progress < DECK_SCORE) solve.task = await taskRecord(course, leaf.lesson, id);
+          const solve = { course, lesson: leaf.lesson, chapter: leaf.chapter, id, progress, points: Number.isFinite(points) ? points : null, line: withRecords && progress < 1 ? await mainLine(course, leaf.lesson, id) : null };
+          if (withRecords && progress < DECK_SCORE) solve.task = await taskRecord(course, leaf.lesson, id);
           solves.push(solve);
           captions[`${course}/${leaf.lesson}`] = leaf.theme;
         }
@@ -539,7 +617,7 @@ CK_SNIPPET = r"""(async () => {
       const solves = [];
       const captions = {};
       try {
-        for (const [course, lessons] of MATE_LESSONS) {
+        for (const [course, lessons] of mates) {
           await readFresh(course, solves, captions);
           for (const leaf of leaves[course]) counts[`${course}/${leaf.lesson}`] = [leaf.solved, leaf.total];
           for (const lesson of lessons) {
@@ -570,70 +648,24 @@ CK_SNIPPET = r"""(async () => {
       const average = solved.length ? solved.reduce((sum, task) => sum + score(task), 0) / solved.length : 0;
       lessonStats[`${range.course}/${range.lesson}`] = [solved.length, Math.round(average * 100) / 100];
     }
-    const overBudget = () => Date.now() - started - mateTime > POOL_BUDGET_MS;
-    const countNew = (tasks, counts = {}) => {
-      for (const task of tasks) {
-        const points = Number(task.totalPoints);
-        if (task.isSolved || !Number.isFinite(points)) continue;
-        const band = Math.floor(points / POOL_BAND) * POOL_BAND;
-        counts[band] = (counts[band] || 0) + 1;
+__POOL_COUNTS__
+    const counts = Object.fromEntries(separateCourses.map(course => [course, null]));
+    for (const course of separateCourses) {
+      try {
+        const solves = [];
+        const captions = {};
+        await readFresh(course, solves, captions);
+        timeout(course);
+        counts[course] = Object.fromEntries(leaves[course].map(leaf => [`${course}/${leaf.lesson}`, leaf.solved]));
+        fresh.push(...solves);
+        Object.assign(themes, captions);
+      } catch (e) {
+        errors[course] = String((e && e.message) || e);
       }
-      return counts;
-    };
-    let pool = null;
-    let poolError = null;
-    try {
-      const counts = {};
-      const chapters = {};
-      let lessons = 0;
-      for (const leaf of leaves[POOL_COURSE]) {
-        const chapter = chapters[leaf.chapter] ||= {};
-        if (leaf.total && leaf.solved >= leaf.total) continue;
-        if (overBudget()) throw new Error(`pool count stopped after ${POOL_BUDGET_MS / 1000} s`);
-        const list = await taskList(POOL_COURSE, leaf.lesson);
-        countNew(list, counts);
-        countNew(list, chapter);
-        lessons += 1;
-      }
-      pool = { new: counts, lessons, chapters };
-    } catch (e) {
-      poolError = String((e && e.message) || e);
     }
-    const attackPool = { chapters: ATTACK_CHAPTERS, lessons: {} };
-    let attackPoolError = null;
-    try {
-      const pending = [];
-      for (const { course, lesson, chapter, solved, total } of leaves[ATTACK_COURSE]) {
-        if (!ATTACK_CHAPTERS.includes(chapter)) continue;
-        const entry = { chapter, solved, total, new: null };
-        attackPool.lessons[lesson] = entry;
-        const list = taskLists.get(`${course}/${lesson}`);
-        const cached = ATTACK_CACHE[lesson];
-        if (solved >= total) entry.new = {};
-        else if (list) entry.new = countNew(list);
-        else if (cached && cached.solved === solved && cached.new) entry.new = cached.new;
-        else pending.push(lesson);
-      }
-      for (const lesson of pending) {
-        if (overBudget()) break;
-        attackPool.lessons[lesson].new = countNew(await taskList(ATTACK_COURSE, lesson));
-      }
-    } catch (e) {
-      attackPoolError = String((e && e.message) || e);
-    }
-    let allAttack = null;
-    try {
-      const solves = [];
-      const captions = {};
-      await readFresh(ALL_ATTACK.course, solves, captions);
-      timeout(ALL_ATTACK.course);
-      allAttack = Object.fromEntries(leaves[ALL_ATTACK.course].map(leaf => [`${leaf.course}/${leaf.lesson}`, leaf.solved]));
-      fresh.push(...solves);
-      Object.assign(themes, captions);
-    } catch (e) {
-      allAttackError = String((e && e.message) || e);
-    }
-    return JSON.stringify({ ok: true, at, mate, mateError, allAttack, allAttackError, new: fresh, ranges, lessonStats, themes, pool, poolError, attackPool, attackPoolError });
+__BAND_COUNTS__
+    return JSON.stringify({ ok: true, at, mate, mateError, ...fields(counts),
+      new: fresh, ranges, lessonStats, themes, __POOL_FIELDS__ });
   } catch (e) {
     return JSON.stringify({ ok: false, error: String((e && e.message) || e) });
   }
@@ -860,10 +892,6 @@ def explain_answers(solves):
     return []
 
 
-def slot_names(slot):
-    return [slot["name"]] + slot.get("aliases", [])
-
-
 def game_titles(plan, day):
     template = plan["templates"][TEMPLATE_BY_WEEKDAY.get(day.weekday(), "weekday")]
     slots = [slot for slot in template if slot.get("body") in GAME_TEXTS]
@@ -893,6 +921,14 @@ def unclosed_days(plan, state, items, today):
             return []
         start = min(game_days)
     return [start + datetime.timedelta(days=n) for n in range((today - start).days)]
+
+
+def left_open_days(plan, state, items, today):
+    start = today - datetime.timedelta(days=LOOKBACK_DAYS)
+    return sorted({i["day"] for i in items if not i["completed"] and i["day"] and start <= i["day"] < today
+                   and i["day"].isoformat() <= (state.get("closed_through") or "")
+                   and any(i["title"] in slot_title(plan, i["day"], text)
+                           for text in (MATE_DEFENSE_TEXT, BOARD_TEXT, *PUZZLE_SOURCES))})
 
 
 def archive_months(days, config):
@@ -1033,11 +1069,29 @@ def training_day(moment, config):
     return (moment.astimezone(config["timezone"]) - datetime.timedelta(hours=config["day_start"])).date()
 
 
-def attempt_day(stamp, config):
+def close_window(moment, config, lead):
+    today = moment.replace(hour=config["day_start"], minute=0, second=0, microsecond=0)
+    for day_start in (today, today + datetime.timedelta(days=1)):
+        window = day_start - datetime.timedelta(minutes=lead), day_start + datetime.timedelta(minutes=45)
+        if window[0] <= moment < window[1]:
+            return window
+
+
+def attempt_time(stamp, config):
     if not stamp:
         return None
     moment = datetime.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-    return training_day(moment if moment.tzinfo else moment.replace(tzinfo=config["timezone"]), config)
+    return moment if moment.tzinfo else moment.replace(tzinfo=config["timezone"])
+
+
+def attempt_day(stamp, config):
+    moment = attempt_time(stamp, config)
+    return training_day(moment, config) if moment else None
+
+
+def ticked_by_hand(item, day, config):
+    return (item["completed"] and not has_result_block(item, config) and not is_paused(item, config)
+            and attempt_day(item.get("completed_at"), config) == day)
 
 
 def early_completion_day(item, config):
@@ -1045,8 +1099,9 @@ def early_completion_day(item, config):
     return day if day is not None and day < item["day"] else None
 
 
-def load_attempts(mode):
-    done = subprocess.run(ATTEMPTS_COMMAND + (mode,), capture_output=True, text=True, timeout=ATTEMPTS_TIMEOUT)
+def load_attempts(mode, config):
+    done = subprocess.run(ATTEMPTS_COMMAND + (mode,), capture_output=True, text=True, timeout=ATTEMPTS_TIMEOUT,
+                          env=dict(os.environ, CHESS_DAY_START_HOUR=str(config["day_start"])))
     if f"invalid choice: '{mode}'" in done.stderr:
         raise ValueError(NOT_ON_BOARD)
     if done.returncode != 0:
@@ -1057,21 +1112,9 @@ def load_attempts(mode):
     return answer
 
 
-def listed(labels, at_most):
-    shown = " · ".join(labels[:at_most])
+def listed(labels, at_most, separator=" · "):
+    shown = separator.join(labels[:at_most])
     return shown + (f" +{len(labels) - at_most} more" if len(labels) > at_most else "")
-
-
-def move_label(san, uci, kind):
-    match = SAN_MOVE.match(san.rstrip("+#"))
-    piece = PIECE_NAMES.get(match.group(1), "Pawn") if match else "Pawn"
-    return f"{piece} {uci[2:4]} {kind} ({san})"
-
-
-def threat_label(doc_id, record):
-    if not record or not record.get("pv_san") or not record.get("pv"):
-        return doc_id
-    return move_label(record["pv_san"][0], record["pv"][0], THREAT_KINDS.get(record.get("kind"), "threat"))
 
 
 def safety_label(doc_id, record):
@@ -1155,9 +1198,9 @@ def board_score(answers, queue, order=()):
     return line
 
 
-def board_median(answers):
-    secs = [attempt["secs"] for _, attempt, _ in answers if isinstance(attempt.get("secs"), (int, float))]
-    return [f"median {round(statistics.median(secs))} s/card"] if secs else []
+def board_median(answers, unit="card"):
+    secs = [attempt["secs"] for _, attempt, *_ in answers if isinstance(attempt.get("secs"), (int, float))]
+    return [f"median {round(statistics.median(secs))} s/{unit}"] if secs else []
 
 
 def board_line(answers, queue, hit, clear, caught_word, caught, alarms, missed):
@@ -1172,13 +1215,6 @@ def board_line(answers, queue, hit, clear, caught_word, caught, alarms, missed):
     parts += board_median(answers)
     parts += [f"missed {QUIZ_SIDES[hit]}: " + listed(missed, MISSED_LISTED)] if missed else []
     return " · ".join(parts)
-
-
-def threat_line(answers, queue, missed):
-    line = board_score(answers, queue, ("threat", "none", "free"))
-    if missed:
-        line += " · missed threats: " + listed(missed, MISSED_LISTED)
-    return line
 
 
 def mate_tasks(tracker, fresh_mate, day):
@@ -1198,25 +1234,13 @@ def mate_summary(tasks, themes, config):
         counts[key] = counts.get(key, 0) + 1
     n = len(tasks)
     parts = [f"{n} solved"]
-    for key in MATE_LESSON_KEYS:
+    for key in mate_lesson_keys():
         if key in counts:
             parts.append(f"{captions.get(key) or key} ×{counts[key]}")
     lines = [" · ".join(parts)] if n else []
     if tasks:
         lines += score_lines(tasks.values(), None, config)
     return puzzle_completion(n, QUIZ_GOAL, config), lines
-
-
-def threat_summary(answer, day, config):
-    answers = board_answers(answer, day, config)
-    queue = day_queue(answer, day)
-    if not answers:
-        return "untouched", ["no cards served"] if queue == 0 else []
-    missed = [
-        threat_label(card_id, answer["records"].get(card_id))
-        for card_id, attempt, expected in answers if expected == "threat" and not attempt.get("ok")
-    ]
-    return puzzle_completion(len(answers), board_goal(queue), config), [threat_line(answers, queue, missed)]
 
 
 def safety_summary(answer, day, config):
@@ -1260,7 +1284,7 @@ def endgame_summary(answer, day, config):
 
 
 def lines_summary(answer, day, config):
-    return quiz_summary(answer, day, config, "kind", ("hanging", "reply"))
+    return quiz_summary(answer, day, config, "plies", LINE_PLIES)
 
 
 def deck_label(doc_id, record):
@@ -1273,20 +1297,6 @@ def deck_label(doc_id, record):
     return f"{record['best_san']} (played {record['played_san']}{spent})"
 
 
-def deck_score(answers, records):
-    games, ck = [], []
-    for card_id, attempt in answers:
-        if "played_san" in records.get(card_id, {}):
-            games.append(bool(attempt.get("ok")))
-        elif card_id.startswith(CK_BOARD_PREFIX) and card_id in records:
-            ck.append(bool(attempt.get("ok")))
-    right = sum(1 for _, attempt in answers if attempt.get("ok"))
-    line = f"right first try {right}/{len(answers)}"
-    if games and ck:
-        line += f" (games {sum(games)}/{len(games)} · Chess King {sum(ck)}/{len(ck)})"
-    return line
-
-
 def deck_summary(answer, day, config):
     records = answer["records"]
     answers = day_answers(answer["docs"], records, day, config)
@@ -1295,14 +1305,86 @@ def deck_summary(answer, day, config):
     if not answers:
         return "untouched", ["no cards due"] if wanted == 0 else []
     secs = [attempt["secs"] for _, attempt in answers if isinstance(attempt.get("secs"), (int, float))]
+    right = sum(1 for _, attempt in answers if attempt.get("ok"))
     missed = [deck_label(card_id, records.get(card_id)) for card_id, attempt in answers if not attempt.get("ok")]
     parts = [
         f"{len(answers)} answered of {wanted} ({queue['due']} due + {queue['new']} new)" if queue else f"{len(answers)} answered (no queue for {day_label(day)})",
-        deck_score(answers, records),
+        f"right first try {right}/{len(answers)}",
     ]
     parts += [f"median {round(statistics.median(secs))} s/card"] if secs else []
     parts += ["missed cards: " + listed(missed, MISSED_LISTED)] if missed else []
     return puzzle_completion(len(answers), wanted, config), [" · ".join(parts)]
+
+
+def book_summary(answer, day, config, match):
+    chapter, first, last, numbers = match.groups()
+    records, docs = answer["records"], answer["docs"]
+    problems = {}
+    absent, untried, lines = [], [], []
+    if numbers:
+        title = "Missed book problems"
+        for number in numbers.replace("–", "-").split(","):
+            label = number.strip()
+            card_id = f"books-missed-{label}"
+            if card_id in records:
+                problems[label] = docs.get(card_id, {})
+            else:
+                absent.append(label)
+    else:
+        title = chapter
+        problems = {record["place"]: docs.get(card_id, {}) for card_id, record in records.items()
+                    if record.get("chapter") == chapter}
+        if not problems:
+            return "untouched", []
+    if first:
+        start, end = int(first), int(last)
+        target = end - start + 1
+        tried = [(place, doc["history"][0]) for place, doc in problems.items() if doc.get("history")]
+        answers = [(place, attempt) for place, attempt in tried if start <= place <= end]
+        if len(tried) > len(answers):
+            right = sum(1 for _, attempt in tried if attempt["ok"])
+            lines.append(f"Chapter so far: right first try {right}/{len(tried)}")
+    else:
+        if chapter:
+            title += ", missed ones"
+            missed = {}
+            for label, doc in problems.items():
+                previous = next((a for a in reversed(doc.get("history", [])) if attempt_day(a["at"], config) < day), None)
+                if previous and not previous["ok"]:
+                    missed[label] = doc
+            if not missed:
+                if all(doc.get("history") and doc["history"][-1]["ok"] for doc in problems.values()):
+                    return "done", ["No missed problem is left in this chapter."]
+                return "untouched", [f"No problem of this chapter was missed before {day_label(day)}."]
+            problems = missed
+        target = board_goal(len(problems)) if chapter else len(problems)
+        answers = []
+        for label, doc in problems.items():
+            attempt = day_attempt(doc, day, config)
+            if attempt:
+                answers.append((label, attempt))
+            elif numbers:
+                untried.append(label)
+        if len(answers) > target:
+            answers = sorted(answers, key=lambda pair: (attempt_time(pair[1]["at"], config), pair[0]))[:target]
+    if not answers:
+        return "untouched", []
+    wrong = [label for label, attempt in answers if not attempt["ok"]]
+    score = "right first try" if first else "right now"
+    parts = [f"{title}: {len(answers)} of {target} tried", f"{score} {len(answers) - len(wrong)}/{len(answers)}"]
+    parts += board_median(answers, "problem")
+    if wrong:
+        prefix = "missed: " if first else "still missed: "
+        if chapter:
+            prefix += "problems "
+            wrong = [str(place) for place in sorted(wrong)]
+        parts.append(prefix + listed(wrong, MISSED_LISTED, ", "))
+    if untried:
+        parts.append("not tried: " + listed(untried, MISSED_LISTED, ", "))
+    if absent:
+        parts.append("not on the board: " + listed(absent, MISSED_LISTED, ", "))
+    verdict = "done" if len(answers) == target else "untouched"
+    return verdict, [" · ".join(parts)] + lines
 
 
 def settle_puzzle(item, ops, day, verdict, lines, config, puzzle_progress=None):
@@ -1319,13 +1401,14 @@ def settle_puzzle(item, ops, day, verdict, lines, config, puzzle_progress=None):
         if verdict == "below_threshold" and puzzle_progress is not None:
             puzzle_progress[item["id"]] = "\n".join([block_marker(config, "progress", day)] + lines)
         return "untouched"
+    if item["completed"]:
+        header = with_line(header, f"{CHECKED_AFTER_TICK}.")
     block = "\n".join([header] + (lines or [NOTHING_FOUND]))
     plan_update(ops, item, notes=with_block(item["notes"], block), completed=True)
     return verdict
 
 
 BOARD_PARTS = {
-    THREAT_TEXT: "Threats",
     SCAN_TEXT: "Tactic or not?",
     SAFETY_TEXT: "Safety",
     DECK_TEXT: "From your games",
@@ -1333,7 +1416,6 @@ BOARD_PARTS = {
     LINES_TEXT: "Line vision",
 }
 PUZZLE_SOURCES = {
-    THREAT_TEXT: ("threats", threat_summary),
     SAFETY_TEXT: ("safety", safety_summary),
     DECK_TEXT: ("deck", deck_summary),
     SCAN_TEXT: ("scan", scan_summary),
@@ -1342,8 +1424,8 @@ PUZZLE_SOURCES = {
 }
 
 
-def check_puzzles(plan, state, items, ops, today, config, failed_modes=None, puzzle_progress=None, no_target_ids=None):
-    days = unclosed_days(plan, state, items, today)
+def check_puzzles(plan, state, items, ops, today, config, failed_modes=None, puzzle_progress=None, no_target_ids=None, late=()):
+    days = [*late, *unclosed_days(plan, state, items, today)]
     if not days:
         return ["puzzles: no unclosed day to check"]
     report, verdicts = [], []
@@ -1354,7 +1436,8 @@ def check_puzzles(plan, state, items, ops, today, config, failed_modes=None, puz
         found[text] = {}
         for day in days:
             names = slot_title(plan, day, text)
-            item = min((i for i in items if i["day"] == day and i["title"] in names and not is_paused(i, config)),
+            item = min((i for i in items if i["day"] == day and i["title"] in names and not is_paused(i, config)
+                        and (day not in late or not i["completed"])),
                        key=stream_order, default=None)
             if item:
                 found[text][day] = item
@@ -1366,7 +1449,7 @@ def check_puzzles(plan, state, items, ops, today, config, failed_modes=None, puz
         if not wanted:
             continue
         try:
-            answer = load_attempts(mode)
+            answer = load_attempts(mode, config)
             by_day = {}
             for day in sorted(wanted):
                 verdict, lines = summarise(answer, day, config)
@@ -1416,8 +1499,39 @@ def check_puzzles(plan, state, items, ops, today, config, failed_modes=None, puz
     return report + [f"puzzles: {days[0]}..{days[-1]} checked ({counts or 'no items'})"]
 
 
+def check_books(items, ops, closing_day, config, failed_modes=None):
+    found = []
+    for item in items:
+        match = BOOK_TITLE.fullmatch(item["title"])
+        if not match or is_paused(item, config) or has_result_block(item, config):
+            continue
+        future = not item["completed"] and item["day"] > closing_day
+        if future and not match.group(2):
+            continue
+        day = attempt_day(item.get("completed_at"), config) if item["completed"] else closing_day
+        found.append((item, day or closing_day, match, future))
+    if not found:
+        return []
+    try:
+        answer = load_attempts("books", config)
+        for doc in answer["docs"].values():
+            doc["history"].sort(key=lambda attempt: attempt_time(attempt["at"], config))
+        summaries = [book_summary(answer, day, config, match) for _, day, match, _ in found]
+    except Exception as exc:
+        if failed_modes is not None:
+            failed_modes.add("books")
+        return [f"puzzles: books unavailable ({exc})"]
+    for (item, day, _, future), (verdict, lines) in zip(found, summaries):
+        if future and verdict != "done":
+            continue
+        verdict = settle_puzzle(item, ops, day, verdict, lines, config)
+        print(f"puzzles {day_label(day)} {item['title']} -> {verdict}")
+    return []
+
+
 def is_chess_king(item, config):
-    return item["title"].startswith(tuple(config["forms"]["chess_king"]))
+    title = item["title"]
+    return title not in config["mate_titles"] and title.startswith(tuple(config["forms"]["chess_king"]))
 
 
 def override_line(notes, config):
@@ -1427,26 +1541,60 @@ def override_line(notes, config):
 
 def defense_range(item, config):
     match = found(config["range"], item["title"])
-    if not match or int(match.group(1)) not in DEFENSE_LEVEL_LESSONS:
+    if not match or int(match.group(1)) not in only("topics")["levels"]:
         return None
     first = int(match.group(2))
     return int(match.group(1)), first, int(match.group(3) or first)
 
 
+def title_chapter(title, config):
+    for row in separate():
+        if row["kind"] != "chapters":
+            continue
+        for king in config["forms"]["chess_king"]:
+            prefix = f"{king}: {row['name']}, "
+            if not title.startswith(prefix):
+                continue
+            for chapter, (name, _) in row["chapters"].items():
+                rest = title.removeprefix(f"{prefix}{name}, ")
+                if rest != title and any(pattern.match(rest) for pattern in config["tasks"]):
+                    return row["course"], chapter
+    return None, None
+
+
+def count_pool_order(*, upcoming=False):
+    rows = separate()
+    pools = []
+    for _, side in POOL_MARKERS:
+        pools.append(side)
+        pools.extend(row["pool"] for row in rows if row["side"] == side and row["kind"] == "chapters")
+    if not upcoming:
+        pools.append("any")
+    return tuple(pools)
+
+
 def count_pool(title, config):
+    course, _ = title_chapter(title, config)
+    if course is not None:
+        return courses()[course]["pool"]
     for prefixes, pool in config["pools"]:
         if title.startswith(prefixes):
             return pool
     return "any" if is_placeholder(title, config) else None
 
 
-def in_pool(pool, solve, chapter=None, all_topics=False):
-    if all_topics or solve["course"] == ALL_ATTACK_COURSE:
-        return all_topics and pool == "attack" and solve["course"] == ALL_ATTACK_COURSE
-    if pool == "attack":
-        return solve["course"] == ATTACK_COURSE and (solve["chapter"] == chapter if chapter else solve["chapter"] in ATTACK_CHAPTERS)
-    if pool == "defense":
-        return solve["course"] == DEFENSE_COURSE
+def in_pool(pool, solve, chapter=None, *, course=None):
+    rows = courses()
+    row = rows.get(solve["course"], {})
+    if "key" in row or "key" in rows.get(course, {}):
+        return (solve["course"] == course and row["pool"] == pool
+                and (chapter is None or solve["chapter"] == chapter))
+    if pool == "any":
+        return True
+    if row.get("pool") != pool:
+        return False
+    if row["kind"] == "themes":
+        return solve["chapter"] == chapter if chapter else solve["chapter"] in row["chapters"]
     return True
 
 
@@ -1493,28 +1641,65 @@ def instruction_text(notes, config):
     return notes
 
 
-def all_attack_round(band, config, size=DEFAULT_ROUND_SIZE):
+def course_instruction(row, chapter=None):
+    if chapter is None and not row.get("only"):
+        return row["name"] + ALL_CHAPTERS
+    chapters = [chapter] if chapter is not None else row["chapters"]
+    names = " and ".join(row["chapters"][n][0] for n in chapters)
+    return f"{row['name']} → Test → tick only the chapter{'s' if len(chapters) > 1 else ''} {names}"
+
+
+def course_round(band, config, size=DEFAULT_ROUND_SIZE, *, course=None, diagnostic=False, chapter=None):
+    row = courses()[course] if course is not None else turns("attack", config)[0]
     write = config["write"]
-    title = f"{write['ck_attack']} ECT 2 {write['ck_tasks'].format(n=size)}"
-    if not band:
-        return title, ALL_ATTACK_INSTRUCTION
-    span = f"{band[0]}~{band[1]}"
-    instruction = (
-        f"{ALL_ATTACK_INSTRUCTION} → New → {write['difficulty']} {span} → {size} tasks. "
-        "Before moving, list every check, capture and threat. For a capture, count the attackers again. Mark the round complete when you finish."
-    )
-    return f"{title} (all topics {span})", instruction
+    tasks = write["ck_tasks"].format(n=size)
+    name = row["name"]
+    if row["kind"] == "chapters":
+        caption, _ = row["chapters"][chapter]
+        title = f"{write['chess_king']}: {name}, {caption}, {tasks}"
+        instruction = course_instruction(row, chapter) + " → New"
+    else:
+        marker = next(write[key] for key, side in POOL_MARKERS if side == row["side"])
+        label = " (diagnostic)" if diagnostic and row["kind"] == "open" else ""
+        title = f"{marker} {row['short']}{label} {tasks}"
+        instruction = course_instruction(row)
+        if row["kind"] == "open":
+            if not row.get("only"):
+                title += " (all topics)"
+            instruction += " → New"
+        elif band:
+            span = f"{band[0]}~{band[1]}"
+            title += f" ({span})" if row.get("only") else f" (all topics {span})"
+            instruction += f" → New → {write['difficulty']} {span}"
+        else:
+            return title, instruction
+    check = BEFORE_MOVING if row["side"] == "attack" else CHECK_FIRST
+    instruction += f" → {size} tasks. {check} {FINISH}"
+    if "filter" in row:
+        instruction += f" If the app hides the course, set its filter to {row['filter']}."
+    return title, instruction
 
 
-def is_all_attack(item, config):
-    if count_pool(item.get("title", ""), config) != "attack":
-        return False
-    return instruction_text(item.get("notes", ""), config).lstrip().startswith(ALL_ATTACK_INSTRUCTION)
+def round_course(item, config):
+    pool = count_pool(item.get("title", ""), config)
+    if pool in (None, "any"):
+        return None
+    instruction = instruction_text(item.get("notes") or "", config).lstrip()
+    owner = None
+    for row in courses().values():
+        if row["pool"] != pool:
+            continue
+        if row["kind"] in ("themes", "topics"):
+            owner = row["course"]
+        elif row["kind"] == "chapters" or instruction.startswith(course_instruction(row)):
+            return row["course"]
+    return owner
 
 
 def round_chapter(item, chapters, names, config):
-    if is_all_attack(item, config):
-        return None
+    course = round_course(item, config)
+    if course is not None and courses()[course]["kind"] != "themes":
+        return title_chapter(item["title"], config)[1]
     notes = item["notes"]
     if not override_line(notes, config):
         for marker, chapter in chapters.items():
@@ -1533,7 +1718,10 @@ def round_size(title, config):
 
 
 def round_band(notes, config):
-    match = found(config["difficulty"], instruction_text(notes, config))
+    instruction = instruction_text(notes, config).lstrip()
+    if any(instruction.startswith(course_instruction(row)) for row in separate() if row["kind"] == "open"):
+        return None
+    match = found(config["difficulty"], instruction)
     return (int(match.group(1)), int(match.group(2))) if match else None
 
 
@@ -1541,9 +1729,9 @@ def task_key(course, task_id):
     return f"{course}/{task_id}"
 
 
-MATE_LESSON_KEYS = dict.fromkeys(
-    task_key(course, lesson) for course, lessons in MATE_DEFENSE_LESSONS.items() for lesson in lessons
-).keys()
+def mate_lesson_keys():
+    return dict.fromkeys(task_key(course, lesson) for course, row in courses().items()
+                         if row["kind"] == "mate" for lesson in row["lessons"]).keys()
 
 
 def mate_read_error(result):
@@ -1552,12 +1740,13 @@ def mate_read_error(result):
     mate = result.get("mate")
     if not isinstance(mate, dict):
         return "no mate lessons in the readout"
-    missing = MATE_LESSON_KEYS - mate.keys()
+    missing = mate_lesson_keys() - mate.keys()
     return "missing " + ", ".join(sorted(missing)) if missing else None
 
 
 def is_mate_defense(solve):
-    return solve["lesson"] in MATE_DEFENSE_LESSONS.get(solve["course"], ())
+    row = courses().get(solve["course"], {})
+    return row.get("kind") == "mate" and solve["lesson"] in row["lessons"]
 
 
 def known_tasks(snapshot):
@@ -1613,13 +1802,15 @@ def score_lines(tasks, comparison, config):
     return lines
 
 
-def finish_round(item, ops, tasks, comparison, solved_on, short_by_hand, config):
+def finish_round(item, ops, tasks, comparison, solved_on, total, config):
     if solved_on:
         header = block_marker(config, "result", solved_on, " solved ahead")
     else:
         header = block_marker(config, "result", item["day"], " auto-checked")
-    if short_by_hand:
-        header = f"{header} {BY_HAND_MARK}"
+    if item["completed"]:
+        if len(tasks) < total:
+            header = f"{header} {BY_HAND_MARK}"
+        header = with_line(header, f"{CHECKED_AFTER_TICK}: {len(tasks)} of {total} tasks found on the site.")
     block = "\n".join([header] + (score_lines(tasks, comparison, config) if tasks else [NOTHING_FOUND]))
     moved_to = solved_on
     if solved_on and item["completed"] and not tasks:
@@ -1640,19 +1831,18 @@ def settle_range(item, span, positions, stats, fresh_keys, ops, solved_on, confi
         return "no data"
     tasks = [positions[pos] for pos in wanted]
     solved = [t for t in tasks if t["solved"]]
-    fresh = fresh_keys.intersection(task_key(DEFENSE_COURSE, t["id"]) for t in solved)
+    course = only("topics")["course"]
+    fresh = fresh_keys.intersection(task_key(course, t["id"]) for t in solved)
     if credits is not None:
         for key in fresh:
             credits.setdefault(key, (item, None))
     comparison = f"same level so far: average {stats[1]:.2f}" if stats else None
-    if item["completed"]:
-        finish_round(item, ops, solved, comparison, solved_on, len(solved) < len(tasks), config)
-        return "ticked"
+    if item["completed"] or len(solved) == len(tasks):
+        verdict = "ticked" if item["completed"] else "done"
+        finish_round(item, ops, solved, comparison, solved_on, len(tasks), config)
+        return verdict
     if not solved:
         return "untouched"
-    if len(solved) == len(tasks):
-        finish_round(item, ops, solved, comparison, solved_on, False, config)
-        return "done"
     if not fresh:
         return "untouched"
     left = [t["pos"] for t in tasks if not t["solved"]]
@@ -1682,18 +1872,21 @@ def solve_band(solves):
 def extra_rounds(available, names, items, closing_day, list_name, config, credits=None):
     rounds = []
     groups = {}
+    rows = courses()
     for solve in available:
-        if solve["course"] == ALL_ATTACK_COURSE:
-            groups.setdefault(None, []).append(solve)
+        course = solve["course"]
+        if "key" in rows.get(course, {}):
+            groups.setdefault((course, solve["chapter"] if rows[course]["kind"] == "chapters" else None), []).append(solve)
         elif in_pool("attack", solve) and names.get(solve["chapter"]):
-            groups.setdefault(solve["chapter"], []).append(solve)
-    for chapter in sorted(groups, key=lambda key: key or 0):
-        solves = groups[chapter]
-        band = solve_band(solves)
+            groups.setdefault((course, solve["chapter"]), []).append(solve)
+    for course, chapter in sorted(groups, key=lambda key: key[1] or 0):
+        solves = groups[course, chapter]
+        unbanded = rows[course]["kind"] in ("open", "chapters")
+        band = None if unbanded else solve_band(solves)
         extra = EXTRA_NOTE.format(day=day_label(closing_day))
-        if chapter is None:
-            title, instruction = all_attack_round(band, config, len(solves))
-            lead = [instruction, extra if band else f"{extra} {NO_BAND}"]
+        if "key" in rows.get(course, {}):
+            title, instruction = course_round(band, config, len(solves), course=course, chapter=chapter)
+            lead = [instruction, extra if band or unbanded else f"{extra} {NO_BAND}"]
         elif band:
             entry = names[chapter]
             title = entry["title"].format(n=len(solves), low=band[0], high=band[1])
@@ -1732,14 +1925,12 @@ def add_completed(plan, items, rows):
 
 def settle_count(item, taken, wanted, ops, solved_on, config):
     tasks = round_tasks(taken)
-    if item["completed"]:
-        finish_round(item, ops, tasks, None, solved_on, len(taken) < wanted, config)
-        return "ticked"
+    if item["completed"] or len(taken) >= wanted:
+        verdict = "ticked" if item["completed"] else "done"
+        finish_round(item, ops, tasks, None, solved_on, wanted, config)
+        return verdict
     if not taken:
         return "untouched"
-    if len(taken) >= wanted:
-        finish_round(item, ops, tasks, None, solved_on, False, config)
-        return "done"
     match = found(config["tasks"], item["title"])
     stem = item["title"][: match.start()] if match else f"{item['title']} "
     title = stem + config["write"]["ck_left"].format(n=wanted - len(taken))
@@ -1756,30 +1947,35 @@ def describe_verdict(item, title, day, verdict, solved_on, detail=""):
     print(f"{tag} {day_label(day)} {title} -> {verdict}{detail}{renamed}{moved}")
 
 
-def settle_items(group, pools, result, positions, fresh_keys, available, ops, solved_on, config, chapters, names, credits):
+def settle_items(group, pools, result, positions, fresh_keys, available, ops, solved_on, config, chapters, names, credits,
+                 waiting=()):
     ticked = [i for i in group if i["completed"]]
     planned = [i for i in group if not i["completed"]]
+    for item in ticked:
+        if item["id"] in waiting:
+            item["completed"] = False
+    topics = only("topics")
     verdicts = []
     for item in group:
         span = defense_range(item, config)
         if not span:
             continue
-        lesson_id = DEFENSE_LEVEL_LESSONS[span[0]]
-        stats = result.get("lessonStats", {}).get(f"{DEFENSE_COURSE}/{lesson_id}")
+        lesson_id = topics["levels"][span[0]][0]
+        stats = result.get("lessonStats", {}).get(task_key(topics["course"], lesson_id))
         title, day = item["title"], item["day"]
-        lesson = positions.get((DEFENSE_COURSE, lesson_id), {})
+        lesson = positions.get((topics["course"], lesson_id), {})
         verdict = settle_range(item, span, lesson, stats, fresh_keys, ops, solved_on, config, credits)
         describe_verdict(item, title, day, verdict, solved_on)
         verdicts.append((day, verdict))
-    for members, member_pools in ((ticked, COUNT_POOL_ORDER), (planned, pools)):
+    for members, member_pools in ((ticked, count_pool_order()), (planned, pools)):
         for pool in member_pools:
             for item in members:
                 if defense_range(item, config) or count_pool(item["title"], config) != pool:
                     continue
-                chapter = round_chapter(item, chapters, names, config) if pool == "attack" else None
-                all_topics = pool == "attack" and is_all_attack(item, config)
+                course = round_course(item, config)
+                chapter = round_chapter(item, chapters, names, config) if course is not None else None
                 wanted = round_size(item["title"], config)
-                taken = [s for s in available if in_pool(pool, s, chapter, all_topics)][:wanted]
+                taken = [s for s in available if in_pool(pool, s, chapter, course=course)][:wanted]
                 band = round_band(item["notes"], config)
                 for solve in taken:
                     available.remove(solve)
@@ -1791,8 +1987,13 @@ def settle_items(group, pools, result, positions, fresh_keys, available, ops, so
     return verdicts
 
 
+def result_cut(notes, config):
+    found = [notes.find(marker) for marker in config["blocks"]]
+    return min((index for index in found if index >= 0), default=-1)
+
+
 def has_result_block(item, config):
-    return any(marker in item["notes"] for marker in config["blocks"])
+    return result_cut(item["notes"], config) >= 0
 
 
 def needs_result(item, lookback, config):
@@ -1808,16 +2009,20 @@ def tracked_ranges(items, today, config):
     ]
 
 
-def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extras, credits):
-    known = known_tasks(snapshot)
-    fresh = [s for s in result["new"] if task_key(s["course"], s["id"]) not in known]
+def fresh_solves(result, known):
+    return [s for s in result["new"] if task_key(s["course"], s["id"]) not in known]
+
+
+def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extras, credits, keep_counts=False, waiting=()):
+    fresh = fresh_solves(result, known_tasks(snapshot))
     fresh_keys = {task_key(s["course"], s["id"]) for s in fresh}
     positions = tasks_by_position(result)
     reserved = set()
+    topics = only("topics")
     for item in tracked_ranges(items, today, config):
         level, first, last_pos = defense_range(item, config)
-        lesson = positions.get((DEFENSE_COURSE, DEFENSE_LEVEL_LESSONS[level]), {})
-        reserved |= {task_key(DEFENSE_COURSE, lesson[p]["id"]) for p in range(first, last_pos + 1) if p in lesson}
+        lesson = positions.get((topics["course"], topics["levels"][level][0]), {})
+        reserved |= {task_key(topics["course"], lesson[p]["id"]) for p in range(first, last_pos + 1) if p in lesson}
     lookback = today - datetime.timedelta(days=LOOKBACK_DAYS)
     last = today + datetime.timedelta(days=plan["horizon_days"])
     rounds = [i for i in items if is_chess_king(i, config) and i["day"]]
@@ -1827,7 +2032,9 @@ def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extra
     kept_for_ranges = len(fresh_keys & reserved)
     chapters = planned_chapters(PLANS_DIR)
     names = chapter_names(PLANS_DIR)
-    verdicts = [v for _, v in settle_items(past, COUNT_POOL_ORDER, result, positions, fresh_keys, available, ops, None, config, chapters, names, credits)]
+    settled = settle_items(past, count_pool_order(), result, positions, fresh_keys, available, ops,
+                           None, config, chapters, names, credits, waiting)
+    verdicts = [v for _, v in settled]
     closing_day = today - datetime.timedelta(days=1)
     scheduled = [(item, item["day"]) for item in upcoming]
     unchecked = []
@@ -1839,7 +2046,8 @@ def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extra
         if done is not None:
             plan_update(ops, item, day=done)
             describe_verdict(item, item["title"], day, "ticked", closing_day)
-    early = settle_items(unchecked, UPCOMING_POOL_ORDER, result, positions, fresh_keys, available, ops, closing_day, config, chapters, names, credits)
+    early = settle_items(unchecked, count_pool_order(upcoming=True), result, positions, fresh_keys, available, ops,
+                         closing_day, config, chapters, names, credits, waiting)
     planned = []
     if extras is not None:
         planned = extra_rounds(available, names, items, closing_day, plan["lists"]["chess_king"], config, credits)
@@ -1849,17 +2057,23 @@ def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extra
     for solve in fresh:
         snapshot["lessons"].setdefault(f"{solve['course']}/{solve['lesson']}", {})[str(solve["id"])] = solve["progress"]
     snapshot["at"] = result["at"]
-    snapshot["pool"] = pool_record(result, config["timezone"], snapshot.get("pool"))
     counts = ", ".join(
         f"{verdicts.count(v)} {v}" for v in ("done", "partial", "ticked", "untouched", "no data") if v in verdicts
     )
     lines = [
         f"ck: {len(past)} past item(s) checked ({counts or 'none'}); "
         f"{len(fresh)} new solve(s), {kept_for_ranges} in range positions",
-        pool_line(snapshot["pool"], result),
     ]
-    if result.get("attackPool") is not None:
-        lines.extend(attack_pool_lines(snapshot["pool"]["attack"], names))
+    if result.get("poolsSkipped") is not True:
+        snapshot["pool"] = pool_record(result, config["timezone"], snapshot.get("pool"), keep_counts=keep_counts)
+        lines.append(pool_line(snapshot["pool"], result))
+        lines.extend(attack_pool_lines(snapshot["pool"], result, names))
+        for row in separate():
+            if row["kind"] != "band":
+                continue
+            scan = row["scan"]
+            if result.get(scan) is not None or result.get(scan + "Error") is not None:
+                lines.append(pool_line(snapshot["pool"], result, course=row["course"]))
     if planned:
         made = [row for row, _ in planned if row]
         lines.append(
@@ -1875,51 +2089,123 @@ def check_chess_king(plan, result, snapshot, items, ops, today, config, *, extra
     return lines, ahead
 
 
-def pool_record(result, zone, previous=None):
+def pool_totals(lessons):
+    counts = {}
+    for lesson in lessons:
+        for band, count in (lesson["new"] or {}).items():
+            counts[band] = counts.get(band, 0) + count
+    return counts
+
+
+def pool_record(result, zone, previous=None, *, keep_counts=False):
     stamp = {"at": result["at"], "day": local_day(result["at"], zone).isoformat()}
     record = {}
-    pool = result.get("pool")
-    if isinstance(pool, dict) and isinstance(pool.get("new"), dict):
+    topics = only("topics")
+    themes = only("themes")
+    family = themes["pool"]
+    pool = result.get(topics["scan"])
+    if result.get(topics["scan"] + "Error") is not None:
+        if keep_counts and previous and "new" in previous:
+            record = {key: value for key, value in previous.items() if key != family}
+    elif isinstance(pool, dict) and isinstance(pool.get("new"), dict):
         record = dict(stamp, new=pool["new"], lessons=pool.get("lessons"))
         if "chapters" in pool:
             record["chapters"] = pool["chapters"]
-    attack = result.get("attackPool")
-    if attack is not None:
-        chapters = {}
+    attack = result.get(themes["scan"])
+    error = result.get(themes["scan"] + "Error")
+    previous_attack = (previous or {}).get(family)
+    if error is not None and keep_counts and previous_attack and not previous_attack.get("error"):
+        record[family] = previous_attack
+    elif attack is not None:
+        groups = {}
         for lesson in attack["lessons"].values():
-            chapter = chapters.setdefault(str(lesson["chapter"]), {"new": {}, "lessons": 0, "unscanned": 0})
-            chapter["lessons"] += 1
-            if lesson["new"] is None:
-                chapter["unscanned"] += 1
-            else:
-                for band, count in lesson["new"].items():
-                    chapter["new"][band] = chapter["new"].get(band, 0) + count
-        record["attack"] = dict(stamp, lessons=attack["lessons"], chapters=chapters, error=result.get("attackPoolError"))
-    elif previous and "attack" in previous:
-        record["attack"] = previous["attack"]
+            groups.setdefault(str(lesson["chapter"]), []).append(lesson)
+        chapters = {chapter: {"new": pool_totals(group), "lessons": len(group),
+                              "unscanned": sum(lesson["new"] is None for lesson in group)}
+                    for chapter, group in groups.items()}
+        record[family] = dict(stamp, lessons=attack["lessons"], chapters=chapters, error=error)
+    elif error is None and previous_attack:
+        record[family] = previous_attack
+    for row in separate():
+        family = row["family"]
+        prior = (previous or {}).get(family)
+        if row["kind"] == "band":
+            inventory = result.get(row["scan"])
+            error = result.get(row["scan"] + "Error")
+            if inventory is not None or error is not None:
+                lessons = (inventory or {}).get("lessons", {})
+                unscanned = len(row["lessons"]) - sum(lesson["new"] is not None for lesson in lessons.values())
+                counts = None if unscanned else pool_totals(lessons.values())
+                if error and not lessons and prior:
+                    lessons = prior["lessons"]
+                record[family] = dict(stamp, new=counts, lessons=lessons, unscanned=unscanned, error=error)
+            elif prior:
+                record[family] = prior
+        elif row["kind"] == "chapters":
+            solved = result.get(row["field"])
+            if solved is not None:
+                totals = chapter_totals(result, row)
+                new = {str(chapter): sum(totals[key] - solved[key] for key in (task_key(row["course"], lesson) for lesson in lessons))
+                       for chapter, (_, lessons) in row["chapters"].items()}
+                record[family] = dict(stamp, new=new)
+            elif prior:
+                record[family] = prior
     return record or None
 
 
-def pool_bands(counts):
+def pool_bands(counts, *, course=None):
     bands = sorted(counts.items(), key=lambda pair: int(pair[0]))
+    if course is not None and courses()[course]["kind"] == "band":
+        return " · ".join(f"{band}s {count}" for band, count in bands if count > 0) or "none"
     return " · ".join(f"{int(band)}~{int(band) + BAND_STEP} {count}" for band, count in bands) or "none"
 
 
-def pool_line(pool, result):
+def pool_line(pool, result, *, course=None):
+    row = courses().get(course)
+    if row and row["kind"] == "band":
+        stock = pool[row["family"]]
+        if stock["error"] is not None:
+            return f"ck-pool: {row['short']} not counted ({stock['error']})"
+        total = len(row["lessons"])
+        scanned = total - stock["unscanned"]
+        suffix = " scanned" if stock["unscanned"] else ""
+        counts = pool_totals(stock["lessons"].values()) if stock["unscanned"] else stock["new"]
+        return f"ck-pool: {row['short']} New {pool_bands(counts, course=course)} ({scanned}/{total} lessons{suffix})"
+    error = result.get(only("topics")["scan"] + "Error")
     if not pool or "new" not in pool:
-        return f"ck-pool: no New-task counts in the readout ({result.get('poolError') or 'the snippet predates them'})"
+        return f"ck-pool: no New-task counts in the readout ({error or 'the snippet predates them'})"
+    if error is not None:
+        return f"ck-pool: New-task count stopped (kept counts from {pool['day']}, {error})"
     return f"ck-pool: New tasks by difficulty in {pool['lessons']} lesson(s): {pool_bands(pool['new'])}"
 
 
-def attack_pool_lines(attack, names):
-    if attack["error"]:
-        return [f"ck-pool: no attack counts in the readout ({attack['error']})"]
+def attack_pool_lines(pool, result, names):
+    themes = only("themes")
+    attack = (pool or {}).get(themes["pool"])
+    error = result.get(themes["scan"] + "Error")
+    if error is not None:
+        if not attack or attack.get("error"):
+            return [f"ck-pool: no attack counts in the readout ({error})"]
+        return [f"ck-pool: attack count stopped (kept counts from {attack['day']}, {error})"]
+    if not attack or result.get(themes["scan"]) is None:
+        return []
     lines = []
     for chapter, counts in sorted(attack["chapters"].items(), key=lambda pair: int(pair[0])):
         short = names.get(int(chapter), {}).get("short") or chapter
         pending = f", {counts['unscanned']} not counted yet" if counts["unscanned"] else ""
         lines.append(f"ck-pool: attack {short}: {pool_bands(counts['new'])} ({counts['lessons']} lesson(s){pending})")
     return lines
+
+
+def validate_ck_result(result, today, zone, name):
+    if not isinstance(result, dict):
+        return None, f"{name} is not a JSON object"
+    if not result.get("ok"):
+        return None, f"snippet failed: {result.get('error', 'no ok flag')}"
+    taken = local_day(result["at"], zone)
+    if taken != today:
+        return None, f"result taken on {taken}, not {today}"
+    return result, None
 
 
 def load_ck_result(path, today, zone):
@@ -1930,14 +2216,7 @@ def load_ck_result(path, today, zone):
         result = load_snippet_result(path)
     except ValueError as exc:
         return None, f"{name} unreadable ({exc})"
-    if not isinstance(result, dict):
-        return None, f"{name} is not a JSON object"
-    if not result.get("ok"):
-        return None, f"snippet failed: {result.get('error', 'no ok flag')}"
-    taken = local_day(result["at"], zone)
-    if taken != today:
-        return None, f"result taken on {taken}, not {today}"
-    return result, None
+    return validate_ck_result(result, today, zone, name)
 
 
 def lesson_ids(lessons):
@@ -1959,20 +2238,22 @@ def miss_record(course, lesson, task_id, task, theme, day, progress):
     }
 
 
-def track_ck(result, tracker, misses, snapshot, day, *, credits, config, baseline=False):
+def track_ck(result, tracker, misses, snapshot, day, *, credits, config, baselines=()):
     seen = known_tasks({"lessons": tracker["seen"]})
     logged = {(entry["course"], entry["task_id"], entry["day"]) for entry in tracker["attempts"]}
     saved = {miss["id"] for miss in misses}
     themes = result.get("themes") or {}
     attempts = 0
     missed = 0
+    rows = courses()
     for solve in result["new"]:
         course, task_id = solve["course"], solve["id"]
         key = task_key(course, task_id)
-        if key in seen and not (baseline and course == ALL_ATTACK_COURSE):
+        absorbed = course in baselines
+        if key in seen and not absorbed:
             continue
         theme = themes.get(f"{course}/{solve['lesson']}")
-        if (course, task_id, day.isoformat()) not in logged and not (baseline and course == ALL_ATTACK_COURSE):
+        if (course, task_id, day.isoformat()) not in logged and not absorbed:
             item, band = credits.get(key, ({}, None))
             attempt = {
                 "day": day.isoformat(),
@@ -1986,8 +2267,8 @@ def track_ck(result, tracker, misses, snapshot, day, *, credits, config, baselin
                 "points": int(solve["points"]) if solve.get("points") is not None else None,
                 "item_id": item.get("id"),
             }
-            if course == ALL_ATTACK_COURSE and item and is_all_attack(item, config):
-                attempt["family"] = "attack_all"
+            if "key" in rows.get(course, {}) and round_course(item, config) == course:
+                attempt["family"] = rows[course]["family"]
             tracker["attempts"].append(attempt)
             attempts += 1
         if solve.get("task") and f"ck-{course}-{task_id}" not in saved:
@@ -2013,75 +2294,6 @@ def merge_misses(result, snapshot, attempts, misses):
         saved.add(f"ck-{course}-{task_id}")
         added += 1
     return added
-
-
-def external_card(miss):
-    return {
-        "id": miss["id"],
-        "solve_fen": miss["fen"],
-        "moves": miss["line"],
-        "label": f"Chess King · {miss['theme']}" if miss.get("theme") else "Chess King",
-    }
-
-
-def miss_order(miss):
-    day = datetime.date.fromisoformat(miss["day"]).toordinal() if miss.get("day") else 0
-    progress = miss.get("progress")
-    return -day, progress if progress is not None else float("inf"), miss["id"]
-
-
-def ck_board_check(cards):
-    try:
-        record_ids = load_attempts("deck")["records"].keys()
-        board_ids = {card_id for card_id in record_ids if card_id.startswith(CK_BOARD_PREFIX)}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.TimeoutExpired) as exc:
-        return f"board check unavailable ({exc})"
-    expected = (f"external:{card['id']}" for card in cards)
-    missing = [card_id for card_id in expected if card_id not in board_ids]
-    if missing:
-        return f"{len(missing)} missing on the board: {listed(missing, MISSED_LISTED)}"
-    return f"{len(board_ids)} on the board"
-
-
-def write_ck_deck(misses=None, dry_run=False):
-    if misses is None:
-        misses = load_json(CK_MISSES_PATH, None)
-    if misses is None:
-        return "ck-deck: skipped (ck_misses.json missing)"
-    if not os.path.isdir(os.path.dirname(EXTERNAL_CARDS_PATH)):
-        return "ck-deck: skipped (board puzzles folder missing)"
-
-    ready = [miss for miss in misses if miss.get("fen") and miss.get("line")]
-    cards = [external_card(miss) for miss in sorted(ready, key=miss_order)]
-    skipped = len(misses) - len(cards)
-    skip_count = f", {skipped} skipped" if skipped else ""
-    content = "".join(json.dumps(card, ensure_ascii=False, sort_keys=True) + "\n" for card in cards).encode("utf-8")
-    try:
-        with open(EXTERNAL_CARDS_PATH, "rb") as f:
-            previous = f.read()
-    except FileNotFoundError:
-        previous = None
-
-    if dry_run or content != previous:
-        old_ids = {json.loads(line)["id"] for line in (previous or b"").splitlines() if line.strip()}
-        new = sum(1 for card in cards if card["id"] not in old_ids)
-        if dry_run:
-            return f"ck-deck: would write {len(cards)} cards ({new} new){skip_count}"
-        tmp = EXTERNAL_CARDS_PATH + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(content)
-        os.replace(tmp, EXTERNAL_CARDS_PATH)
-        status = f"{len(cards)} written ({new} new)"
-    else:
-        status = f"{len(cards)} unchanged"
-    return f"ck-deck: {status}{skip_count}, {ck_board_check(cards)}"
-
-
-def ck_deck_report(misses=None, dry_run=False):
-    try:
-        return write_ck_deck(misses, dry_run=dry_run)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return f"ck-deck: failed ({exc})"
 
 
 def ck_weekly(attempts):
@@ -2311,7 +2523,8 @@ def course_order_lines(items, additions, carry, written, changed):
     return lines
 
 
-def shift_streams(plan, state, items, ops, additions, today, ahead, config, changed=(), skipped=None, openings_by_stream=None):
+def shift_streams(plan, state, items, ops, additions, today, ahead, config, changed=(), skipped=None, openings_by_stream=None,
+                  failed_modes=()):
     last = today + datetime.timedelta(days=plan["horizon_days"])
     openings_by_stream = dict(openings_by_stream or {})
     if ahead is not None:
@@ -2319,7 +2532,10 @@ def shift_streams(plan, state, items, ops, additions, today, ahead, config, chan
     streams = {stream: [] for stream in openings_by_stream if stream != CK_CARRY}
     for item in items:
         stream = stream_of(item, config)
-        if stream == CK_CARRY and ahead and ahead.get("skip_all_attack") and is_all_attack(item, config):
+        if stream == CK_CARRY and ahead and round_course(item, config) in ahead.get("skipped_courses", ()):
+            continue
+        if ("books" in failed_modes and stream and not item["completed"] and item["day"] < today
+                and BOOK_TITLE.fullmatch(item["title"])):
             continue
         if stream and (ahead is not None or stream != CK_CARRY):
             if item["id"] in changed:
@@ -2385,20 +2601,15 @@ def shift_streams(plan, state, items, ops, additions, today, ahead, config, chan
     return lines or ["shift: nothing to move"]
 
 
-def settle_undone(plan, days, items, ops, config, failed_modes, changed, skipped, no_target_ids):
+def settle_undone(plan, days, items, ops, config, failed_modes, changed, skipped, no_target_ids, late=()):
     deleted, unknown, failed = {}, 0, 0
     no_queue = 0
-    for day in days:
+    for day in (*late, *days):
         tomorrow = day + datetime.timedelta(days=1)
         weekly = slot_title(plan, day, WEEKLY_TEXT)
-        template = plan["templates"][TEMPLATE_BY_WEEKDAY.get(day.weekday(), "weekday")]
-        daily = set(game_titles(plan, day))
-        for slot in template:
-            if "name" in slot and (slot.get("category") == "games" or slot.get("body") == "@retry"):
-                daily.update(slot_names(slot))
         mate_titles = slot_title(plan, day, MATE_DEFENSE_TEXT)
-        daily.update(mate_titles)
-        unavailable = set(mate_titles) if MATE_DEFENSE_TEXT in failed_modes else set()
+        daily = set(mate_titles)
+        unavailable = set(mate_titles) if MATE_DEFENSE_TEXT in failed_modes or (MATE_DEFENSE_TEXT, day) in failed_modes else set()
         board_titles = slot_title(plan, day, BOARD_TEXT)
         daily.update(board_titles)
         for text, (mode, _) in PUZZLE_SOURCES.items():
@@ -2408,8 +2619,15 @@ def settle_undone(plan, days, items, ops, config, failed_modes, changed, skipped
                 unavailable.update(names)
                 if text in BOARD_PARTS:
                     unavailable.update(board_titles)
+        if day not in late:
+            daily.update(game_titles(plan, day))
+            for slot in plan["templates"][TEMPLATE_BY_WEEKDAY.get(day.weekday(), "weekday")]:
+                if "name" in slot and (slot.get("category") == "games" or slot.get("body") == "@retry"):
+                    daily.update(slot_names(slot))
         for item in list(items):
             if item["day"] != day or item["completed"] or stream_of(item, config) is not None:
+                continue
+            if day in late and item["title"] not in daily:
                 continue
             if item["title"] in unavailable:
                 failed += 1
@@ -2523,6 +2741,22 @@ def run_entries(path, offset):
     return entries
 
 
+def health_rules():
+    topics = only("topics")
+    level = re.escape(topics["level_name"])
+    return COMMON_HEALTH_RULES + (
+        (
+            re.compile(rf"^defense: ({level} is used up after Level {max(topics['levels'])}; .*)$"),
+            "Chess King defense used up",
+            "{1}. Defense slots take mixed defense rounds; choosing another defense source is a decision for the weekly check",
+        ),
+    ) + tuple(
+        (re.compile(rf"^{re.escape(row['tag'])}: not read \((.*)\)$"), f"Chess King course {row['course']}",
+         f"The next close will retry {row['name']} ({{1}})")
+        for row in separate() if row["warn"]
+    )
+
+
 def health_problems(entries, today, config):
     problems = []
     started = next((stamp for stamp, _ in entries if stamp), None)
@@ -2536,8 +2770,9 @@ def health_problems(entries, today, config):
                 "line": None,
             }
         )
+    rules = health_rules()
     for _, message in entries:
-        for pattern, step, fix in HEALTH_RULES:
+        for pattern, step, fix in rules:
             match = pattern.match(message)
             if match:
                 problems.append({"step": step, "fix": fix.format(match.group(0), *match.groups()), "line": message})
@@ -2607,8 +2842,9 @@ def write_health_warning(problems, items, today, clock, plan, config, dry_run):
 
 
 def route_health(problems, today, clock, plan, config, dry_run):
-    warning = [p for p in problems if p["step"] not in WEEKLY_HEALTH_STEPS]
-    weekly = [p for p in problems if p["step"] in WEEKLY_HEALTH_STEPS]
+    weekly_steps = {step for _, step, fix in health_rules() if "weekly check" in fix}
+    warning = [p for p in problems if p["step"] not in weekly_steps]
+    weekly = [p for p in problems if p["step"] in weekly_steps]
     item = weekly_verdict = "none"
     if not problems:
         return item, weekly_verdict
@@ -2667,7 +2903,9 @@ def report_health(today, entries, dry_run, plan, config, *, source):
         end = os.path.getsize(LOG_PATH)
         if type(offset) is not int or not 0 <= offset <= end:
             offset = 0
-        skipped = dict.fromkeys(line for _, line in run_entries(LOG_PATH, offset) if LOCK_SKIPPED.fullmatch(line))
+        skipped = dict.fromkeys(
+            line for _, line in run_entries(LOG_PATH, offset) if LOCK_SKIPPED.fullmatch(line)
+        )
         entries = [(stamp, line) for stamp, line in entries if line not in skipped]
         entries.extend((None, line) for line in skipped)
     problems = health_problems(entries, today, config)
@@ -2720,34 +2958,91 @@ def load_close_inputs(plan):
     return state, lists, items, original
 
 
-def all_attack_lessons(lessons):
-    return {key: tasks for key, tasks in lessons.items() if key.startswith(f"{ALL_ATTACK_COURSE}/")}
+def course_lessons(lessons, course):
+    return {key: tasks for key, tasks in lessons.items() if key.startswith(f"{course}/")}
 
 
-def all_attack_error(result, seen):
-    if result.get("allAttackError"):
-        return result["allAttackError"]
-    counts = result.get("allAttack")
-    if not isinstance(counts, dict) or len(counts) != ALL_ATTACK_LESSONS or counts != all_attack_lessons(counts):
-        return "incomplete course 26 readout"
-    found = {key: set(ids) for key, ids in seen.items()}
-    batch = set()
-    for solve in result["new"]:
-        if solve["course"] != ALL_ATTACK_COURSE:
-            continue
-        if (not {"id", "lesson", "progress"} <= solve.keys() or solve["id"] in batch
-                or not isinstance(solve["progress"], (int, float))
-                or (solve["progress"] < DECK_SCORE and not solve.get("task"))):
-            return "invalid course 26 solves"
-        batch.add(solve["id"])
-        key = task_key(ALL_ATTACK_COURSE, solve["lesson"])
-        found.setdefault(key, set()).add(solve["id"])
-    if found.keys() - counts.keys() or any(len(found.get(key, ())) != count for key, count in counts.items()):
-        return "incomplete course 26 solves"
+def course_seeded(lessons, course):
+    row = courses()[course]
+    keys = course_lessons(lessons, course).keys()
+    if not row["strict"]:
+        return len(keys) == len(row["lessons"])
+    return keys == {task_key(course, lesson) for lesson in row["lessons"]}
+
+
+def asked_courses(result):
+    return {row["course"]: row["field"] for row in separate() if row["always"] or row["field"] + "Error" in result}
+
+
+def absorbed_line(course, counts, totals):
+    row = courses()[course]
+    line = f"{row['tag']}: absorbed {sum(counts.values())} baseline solve(s)"
+    if row["kind"] != "chapters":
+        return line
+    chapters = ((name, [task_key(course, lesson) for lesson in lessons]) for name, lessons in row["chapters"].values())
+    return f"{line}: " + " · ".join(
+        f"{name} {sum(counts[key] for key in keys)}/{sum(totals[key] for key in keys)}" for name, keys in chapters
+    )
+
+
+def first_try_lines(attempts, label, day):
+    scores = {}
+    for attempt in attempts:
+        if attempt["day"] == day.isoformat():
+            scores.setdefault(attempt["task_id"], attempt["progress"])
+    if not scores:
+        return []
+    clean = sum(score >= CLEAN_SCORE for score in scores.values())
+    n = len(scores)
+    return [f"{label} first-try clean {round(100 * clean / n)}% ({clean}/{n})"]
+
+
+def chapter_totals(result, row):
+    totals = result.get(row["field"] + "Totals")
+    if (isinstance(totals, dict) and totals.keys() == {task_key(row["course"], lesson) for lesson in row["lessons"]}
+            and all(type(total) is int for total in totals.values())):
+        return totals
     return None
 
 
-def check_ck_readout(args, today, readout_day, plan, config, items, ops, *, puzzle_progress, failed_modes=None):
+def course_read_error(result, seen, course):
+    row = courses()[course]
+    field = row["field"]
+    if result.get(field + "Error"):
+        return result[field + "Error"]
+    counts = result.get(field)
+    if (not isinstance(counts, dict) or not course_seeded(counts, course)
+            or counts != course_lessons(counts, course)
+            or (row["kind"] == "chapters" and not chapter_totals(result, row))):
+        return f"incomplete course {course} readout"
+    needs_task = row["kind"] != "chapters" or bool(seen)
+    found = {key: set(ids) for key, ids in seen.items()}
+    batch = set()
+    for solve in result["new"]:
+        if solve["course"] != course:
+            continue
+        if (type(solve.get("id")) is not int or type(solve.get("lesson")) is not int or solve["id"] in batch
+                or not isinstance(solve.get("progress"), (int, float))
+                or (solve.get("points") is not None and not isinstance(solve["points"], (int, float)))
+                or (solve.get("task") is not None and not isinstance(solve["task"], dict))
+                or (needs_task and solve["progress"] < DECK_SCORE and not solve.get("task"))):
+            return f"invalid course {course} solves"
+        batch.add(solve["id"])
+        key = task_key(course, solve["lesson"])
+        found.setdefault(key, set()).add(solve["id"])
+    if found.keys() - counts.keys() or any(len(found.get(key, ())) != count for key, count in counts.items()):
+        return f"incomplete course {course} solves"
+    return None
+
+
+def mate_item(plan, day, config, items):
+    titles = slot_title(plan, day, MATE_DEFENSE_TEXT)
+    return min((i for i in items if i["day"] == day and i["title"] in titles and not is_paused(i, config)),
+               key=stream_order, default=None)
+
+
+def check_ck_readout(args, today, readout_day, plan, config, items, ops, *, puzzle_progress, failed_modes=None,
+                     defer_partial=None, keep_counts=False, late=(), now=None):
     result, reason = load_ck_result(os.path.abspath(args.ck), readout_day, config["timezone"])
     snapshot = load_json(CK_SNAPSHOT_PATH, None)
     if result and snapshot is None:
@@ -2764,62 +3059,119 @@ def check_ck_readout(args, today, readout_day, plan, config, items, ops, *, puzz
     tracker = load_json(CK_ATTEMPTS_PATH, None) or {"seen": lesson_ids(snapshot["lessons"]), "attempts": []}
     misses = load_json(CK_MISSES_PATH, [])
     known = known_tasks(snapshot)
-    mate_error = mate_read_error(result)
-    seeded = not MATE_LESSON_KEYS.isdisjoint(snapshot["lessons"])
-    if mate_error is not None:
-        result["new"] = [s for s in result["new"] if not is_mate_defense(s)]
-    fresh_mate = {task_key(s["course"], s["id"]): s for s in result["new"]
-                  if is_mate_defense(s) and task_key(s["course"], s["id"]) not in known}
-    seen = all_attack_lessons(tracker["seen"])
-    seeded_attack = len(all_attack_lessons(snapshot["lessons"])) == ALL_ATTACK_LESSONS
-    error = all_attack_error(result, seen if seeded_attack else {})
-    baseline = not error and not seeded_attack
     report = []
-    if error or baseline:
-        items = [item for item in items if not is_all_attack(item, config)]
+    baselines = set()
+    failed = {}
+    asked = asked_courses(result)
+    for row in separate():
+        course, field = row["course"], row["field"]
+        seen = course_lessons(tracker["seen"], course)
+        seeded = course_seeded(snapshot["lessons"], course)
+        error = course_read_error(result, seen if seeded else {}, course)
+        if seeded and not error:
+            continue
+        items = [item for item in items if round_course(item, config) != course]
         if error:
-            result["new"] = [s for s in result["new"] if s["course"] != ALL_ATTACK_COURSE]
-            report.append(f"ck-attack: not read ({error})")
+            failed[course] = seen
+            result[field] = None
+            result["new"] = [s for s in result["new"] if s["course"] != course]
+            if course in asked:
+                report.append(f"{row['tag']}: not read ({error})")
         else:
-            for key in result["allAttack"]:
+            baselines.add(course)
+            for key in course_lessons(snapshot["lessons"], course):
+                del snapshot["lessons"][key]
+            for key in result[field]:
                 snapshot["lessons"][key] = {}
             for solve in result["new"]:
-                if solve["course"] == ALL_ATTACK_COURSE:
-                    snapshot["lessons"][task_key(ALL_ATTACK_COURSE, solve["lesson"])][str(solve["id"])] = solve["progress"]
-            report.append(f"ck-attack: absorbed {sum(result['allAttack'].values())} baseline solve(s)")
+                if solve["course"] == course:
+                    snapshot["lessons"][task_key(course, solve["lesson"])][str(solve["id"])] = solve["progress"]
+            report.append(absorbed_line(course, result[field], result.get(field + "Totals")))
+    mate_error = mate_read_error(result)
+    keys = mate_lesson_keys()
+    seeded = not keys.isdisjoint(snapshot["lessons"])
+    if mate_error is not None:
+        result["new"] = [s for s in result["new"] if not is_mate_defense(s)]
+    elif seeded and (missing := keys - snapshot["lessons"].keys()):
+        for key in sorted(missing):
+            snapshot["lessons"][key] = {}
+        fresh = []
+        for solve in result["new"]:
+            key = task_key(solve["course"], solve["lesson"])
+            if key in missing:
+                snapshot["lessons"][key][str(solve["id"])] = solve["progress"]
+            else:
+                fresh.append(solve)
+        report.append(f"ck-mate: not seeded, absorbed {len(result['new']) - len(fresh)}")
+        result["new"] = fresh
+    fresh_mate = {task_key(s["course"], s["id"]): s for s in result["new"]
+                  if is_mate_defense(s) and task_key(s["course"], s["id"]) not in known}
+    closing_day = today - datetime.timedelta(days=1)
+    days = {day: mate_item(plan, day, config, (i for i in items if day == closing_day or not i["completed"]))
+            for day in sorted({*late, closing_day})}
+    if defer_partial:
+        now = (now or datetime.datetime.now()).astimezone(config["timezone"])
+        waiting = {i["id"] for i in items if ticked_by_hand(i, closing_day, config)
+                   and now - attempt_time(i["completed_at"], config) < TICK_WAIT}
+        trial = {}
+        trial_items = [dict(i) for i in items]
+        lessons = {key: dict(tasks) for key, tasks in snapshot["lessons"].items()}
+        with contextlib.redirect_stdout(None):
+            check_chess_king(plan, result, {"lessons": lessons}, trial_items, {}, today, config,
+                             extras=None, credits=trial, waiting=waiting)
+        pending = {key for key, (target, _) in trial.items() if not target["completed"]}
+        deferred = {i["id"] for i in trial_items if i["id"] in waiting and not i["completed"]}
+        items = [i for i in items if i["id"] not in deferred]
+        item = days[closing_day]
+        if seeded and item and (not item["completed"] or item["id"] in waiting):
+            if len(mate_tasks(tracker, fresh_mate, closing_day)) < QUIZ_GOAL:
+                pending.update(fresh_mate)
+                if item["completed"]:
+                    del days[closing_day]
+        result["new"] = [s for s in result["new"] if task_key(s["course"], s["id"]) not in pending]
     report += explain_answers(result["new"])
-    lines, ahead = check_chess_king(plan, result, snapshot, items, ops, today, config, extras=extras, credits=credits)
-    ahead["skip_all_attack"] = bool(error or baseline)
+    lines, ahead = check_chess_king(plan, result, snapshot, items, ops, today, config, extras=extras, credits=credits,
+                                    keep_counts=keep_counts)
+    ahead["skipped_courses"] = failed.keys() | baselines
     report += lines
-    day = today - datetime.timedelta(days=1)
-    titles = slot_title(plan, day, MATE_DEFENSE_TEXT)
-    item = min((i for i in items if i["day"] == day and i["title"] in titles and not is_paused(i, config)),
-               key=stream_order, default=None)
     if mate_error is not None or not seeded:
         if failed_modes is not None:
             failed_modes.add(MATE_DEFENSE_TEXT)
         if mate_error is None:
-            for key in MATE_LESSON_KEYS:
+            for key in keys:
                 tasks = snapshot["lessons"].setdefault(key, {})
                 tracker["seen"][key] = list(tasks)
             report.append(f"ck-mate: not seeded, absorbed {len(fresh_mate)}")
-        elif item:
+        elif any(days.values()):
             report.append(f"ck-mate: not read ({mate_error})")
-    elif item:
-        tasks = mate_tasks(tracker, fresh_mate, day)
+        days.clear()
+    for day, item in days.items():
+        if not item:
+            if day == closing_day and fresh_mate:
+                report.append(f"ck-mate: {len(fresh_mate)} solve(s) on {day_label(day)}, no item")
+            continue
+        tasks = mate_tasks(tracker, fresh_mate if day == closing_day else {}, day)
+        if day != closing_day and len(tasks) < QUIZ_GOAL:
+            later = ({task_key(a["course"], a["task_id"]) for a in tracker["attempts"]
+                      if a["day"] > day.isoformat() and is_mate_defense(a)} | fresh_mate.keys()) - tasks.keys()
+            if len(tasks) + len(later) >= QUIZ_GOAL:
+                if failed_modes is not None:
+                    failed_modes.add((MATE_DEFENSE_TEXT, day))
+                report.append(f"ck-mate: {day_label(day)} {item['title']} -> left open "
+                              f"({len(tasks)}/{QUIZ_GOAL} solved, {len(later)} later)")
+                continue
         verdict, lines = mate_summary(tasks, result.get("themes") or {}, config)
         if puzzle_progress is None and verdict == "partial":
             verdict = "below_threshold"
         verdict = settle_puzzle(item, ops, day, verdict, lines, config, puzzle_progress)
         report.append(f"ck-mate: {day_label(day)} {item['title']} -> {verdict} ({len(tasks)}/{QUIZ_GOAL} solved)")
-        for key in fresh_mate:
-            credits[key] = (item, None)
-    elif fresh_mate:
-        report.append(f"ck-mate: {len(fresh_mate)} solve(s) on {day_label(day)}, no item")
+        if day == closing_day:
+            for key in fresh_mate:
+                credits[key] = (item, None)
     start = len(tracker["attempts"])
-    report += track_ck(result, tracker, misses, snapshot, day, credits=credits, config=config, baseline=baseline)
-    if error:
-        for key in all_attack_lessons(tracker["seen"]).keys() - seen.keys():
+    report += track_ck(result, tracker, misses, snapshot, closing_day, credits=credits, config=config, baselines=baselines)
+    for course, seen in failed.items():
+        for key in course_lessons(tracker["seen"], course).keys() - seen.keys():
             del tracker["seen"][key]
         tracker["seen"].update(seen)
     extra_attempts = []
@@ -2895,25 +3247,43 @@ def add_pending_items(plan, state, additions, pending):
 def close(args, today, plan, config):
     state, lists, items, original = load_close_inputs(plan)
     days = unclosed_days(plan, state, items, today)
+    late = left_open_days(plan, state, items, today)
     ops = {}
     failed_modes = set()
     puzzle_progress = {}
     no_target_ids = set()
-    report = check_puzzles(plan, state, items, ops, today, config, failed_modes, puzzle_progress, no_target_ids)
+    closing_day = today - datetime.timedelta(days=1)
+    report = check_puzzles(plan, state, items, ops, today, config, failed_modes, puzzle_progress, no_target_ids, late=late)
+    books = (i for i in items if i["day"] and (i["day"] <= closing_day or not i["completed"]))
+    report += check_books(books, ops, closing_day, config, failed_modes)
     report += check_games(plan, state, items, ops, today, config)
+    closed_days = [day for day in days if day.isoformat() <= (state.get("closed_through") or "")]
     lines, ahead, extras, ck_files, extra_attempts = check_ck_readout(
-        args, today, today, plan, config, items, ops, puzzle_progress=puzzle_progress, failed_modes=failed_modes
+        args, today, today, plan, config, items, ops, puzzle_progress=puzzle_progress, failed_modes=failed_modes,
+        late=late + closed_days[:-1]
     )
     if ahead is None:
         failed_modes.add(MATE_DEFENSE_TEXT)
     report += lines
-    closing_day = today - datetime.timedelta(days=1)
-    closed_days = [day for day in days if day.isoformat() <= (state.get("closed_through") or "")]
+    if ahead:
+        attempts = ck_files[CK_ATTEMPTS_PATH]["attempts"]
+        label = day_label(closing_day)
+        for row in separate():
+            course = row["course"]
+            prefix = f"{row['tag']}: {label}"
+            if row["kind"] == "open" and course not in ahead["skipped_courses"]:
+                report += first_try_lines([a for a in attempts if a["course"] == course], prefix, closing_day)
+            elif row["kind"] == "chapters":
+                for name, lessons in row["chapters"].values():
+                    chapter = [a for a in attempts if a["course"] == course and a["lesson"] in lessons]
+                    report += first_try_lines(chapter, f"{prefix} {name}", closing_day)
     fresh, changed, skipped = changed_close_items(lists, original, ops, ahead)
     additions = []
     openings = move_done_ahead(plan, items, ops, today, config, changed)
-    report += shift_streams(plan, state, items, ops, additions, today, ahead, config, changed, skipped, openings)
-    daily_deletions, left_open = settle_undone(plan, closed_days, items, ops, config, failed_modes, changed, skipped, no_target_ids)
+    report += shift_streams(plan, state, items, ops, additions, today, ahead, config, changed, skipped, openings,
+                            failed_modes=failed_modes)
+    daily_deletions, left_open = settle_undone(plan, closed_days, items, ops, config, failed_modes, changed, skipped,
+                                             no_target_ids, late=late)
     skipped_lines = drop_skipped(ops, skipped)
     report += backup_deletions(ops, original, daily_deletions, args.dry_run, puzzle_progress)
     report += left_open
@@ -2932,8 +3302,6 @@ def close(args, today, plan, config):
         pending = save_close_progress(state, additions, ck_files, config, made, extra_attempts)
         save_json(STUDY_LOG_PATH, study)
         add_pending_items(plan, state, additions, pending)
-    report.append(ck_deck_report(ck_files.get(CK_MISSES_PATH), dry_run=args.dry_run))
-    if not args.dry_run:
         for line in report:
             log(line)
     fill = fill_horizon(plan, state, items, today, args.dry_run, config, additions)
@@ -3087,21 +3455,53 @@ def apply(args):
         report_health(today, entries, args.dry_run, plan, config, source="close_day")
 
 
-def ck_now(args):
+def run_now(args, writer, action):
     def check_time():
         now = datetime.datetime.now()
-        if datetime.time(2, 45) <= now.time() < datetime.time(3, 45):
-            print("ck-now: refusing because the nightly close may be running")
+        if close_window(now, plan_settings(), 15):
+            print(f"{writer}: refusing because the nightly close may be running")
             sys.exit(1)
         return now
 
     check_time()
-    with ingest_lock("ck-now", dry_run=args.dry_run) as locked:
+    with ingest_lock(writer, dry_run=args.dry_run) as locked:
         if locked:
-            apply_ck(args, check_time())
+            action(args, check_time())
 
 
-def apply_ck(args, now):
+def ck_now(args):
+    run_now(args, "ck-now", apply_ck)
+
+
+def board_now(args):
+    run_now(args, "board-now", apply_board)
+
+
+def apply_board(args, now):
+    plan = load_json(PLAN_PATH, None)
+    config = settings(plan)
+    day = training_day(now, config)
+    lists = chess_lists(plan)
+    names = slot_title(plan, day, BOARD_TEXT)
+    items = load_close_items(lists)
+    drills = [i for i in items if i["day"] == day and i["title"] in names and ticked_by_hand(i, day, config)]
+    books = [i for i in items if BOOK_TITLE.fullmatch(i["title"]) and ticked_by_hand(i, day, config)]
+    if not drills and not books:
+        print("board-now: no hand-ticked board drills to check")
+        return
+    ops, report = {}, []
+    if drills:
+        state = {"closed_through": (day - datetime.timedelta(days=1)).isoformat()}
+        report += check_puzzles(plan, state, drills, ops, day + datetime.timedelta(days=1), config)
+    report += check_books(books, ops, day, config)
+    print_close_changes(ops, [], [])
+    if not args.dry_run:
+        update_close_items(plan, lists, items, ops, [])
+    for line in report:
+        print(line)
+
+
+def apply_ck(args, now, *, defer_partial=False):
     plan = load_json(PLAN_PATH, None)
     config = settings(plan)
     closing_day = training_day(now, config)
@@ -3110,13 +3510,23 @@ def apply_ck(args, now):
     state, lists, items, original = load_close_inputs(plan)
     ops = {}
     report, ahead, extras, ck_files, extra_attempts = check_ck_readout(
-        args, today, readout_day, plan, config, items, ops, puzzle_progress=None
+        args, today, readout_day, plan, config, items, ops, puzzle_progress=None,
+        defer_partial=defer_partial, keep_counts=True, now=now
     )
     write_line = print if args.dry_run else log
     if ahead is None:
         write_line(report[0])
         sys.exit(1)
     fresh, changed, skipped = changed_close_items(lists, original, ops, ahead)
+    if defer_partial and ahead["openings"]:
+        ahead["openings"].clear()
+        for item in items:
+            key = item["id"]
+            if "newDate" in ops.get(key, {}):
+                del ops[key]["newDate"]
+                item["date"], item["day"] = original[key]["date"], original[key]["day"]
+                if ops[key].keys() == {"id"}:
+                    del ops[key]
     rounds = [
         item for item in items
         if stream_of(item, config) == CK_CARRY and (item["completed"] or item["day"] >= today)
@@ -3129,23 +3539,43 @@ def apply_ck(args, now):
         made = update_close_items(plan, lists, fresh.values(), ops, extras)
         pending = save_close_progress(state, additions, ck_files, config, made, extra_attempts)
         add_pending_items(plan, state, additions, pending)
-    report.append(ck_deck_report(ck_files[CK_MISSES_PATH], dry_run=args.dry_run))
     for line in report:
         write_line(line)
 
 
-def render_snippet(full, known, ranges, misses, attack_chapters=(), attack_cache=None):
+def render_snippet(full, known, ranges, misses, attack_chapters=(), *, count_pools=True, pool=None, requested=()):
+    pages = []
+    for course, row in courses().items():
+        kind = row["kind"]
+        page = dict(course=course, kind=kind, root=row.get("root", 0), skip=row.get("skip", ()))
+        if kind in ("themes", "topics", "band"):
+            page["scan"] = row["scan"]
+        if kind == "themes":
+            page["chapters"] = attack_chapters
+        elif kind == "mate":
+            page["lessons"] = row["lessons"]
+        elif "field" in row:
+            if not row["always"] and course not in requested:
+                continue
+            lessons = row["lessons"]
+            page.update(field=row["field"], strict=row["strict"], chapters=list(row["chapters"]),
+                        lessons=len(lessons), first=min(lessons), last=max(lessons))
+        if kind in ("themes", "band"):
+            stock = (pool or {}).get(row.get("family", row["pool"])) or {}
+            page["cache"] = stock.get("lessons") or {}
+        pages.append(page)
+    selected = {str(page["course"]) for page in pages}
+    known = {key: tasks for key, tasks in known.items() if key.partition("/")[0] in selected}
     return (
-        CK_SNIPPET.replace("__FULL__", json.dumps(full))
+        CK_SNIPPET.replace("__POOL_COUNTS__", CK_POOL_COUNTS if count_pools else "")
+        .replace("__BAND_COUNTS__", CK_BAND_COUNTS if count_pools else "")
+        .replace("__POOL_FIELDS__", "...scans" if count_pools else "poolsSkipped: true")
+        .replace("__FULL__", json.dumps(full))
         .replace("__KNOWN__", json.dumps(known))
         .replace("__RANGES__", json.dumps(ranges))
         .replace("__MISSES__", json.dumps(misses))
         .replace("__DECK_SCORE__", json.dumps(DECK_SCORE))
-        .replace("__ATTACK_COURSE__", json.dumps(ATTACK_COURSE))
-        .replace("__ALL_ATTACK__", json.dumps(dict(course=ALL_ATTACK_COURSE, chapters=ALL_ATTACK_CHAPTERS, lessons=ALL_ATTACK_LESSONS)))
-        .replace("__MATE_DEFENSE_LESSONS__", json.dumps(list(MATE_DEFENSE_LESSONS.items())))
-        .replace("__ATTACK_CHAPTERS__", json.dumps(attack_chapters))
-        .replace("__ATTACK_CACHE__", json.dumps(attack_cache or {}))
+        .replace("__PAGES__", json.dumps(pages))
     )
 
 
@@ -3167,11 +3597,47 @@ def prepare_misses(snapshot, limit):
         return
     os.makedirs(os.path.dirname(CK_MISSES_SNIPPET_PATH), exist_ok=True)
     with open(CK_MISSES_SNIPPET_PATH, "w", encoding="utf-8") as f:
-        f.write(render_snippet(False, {}, [], pending[:limit]))
+        f.write(render_snippet(False, {}, [], pending[:limit], requested=courses()))
     print(f"{CK_MISSES_SNIPPET_PATH} ({min(limit, len(pending))} of {len(pending)} misses)")
 
 
-def prepare(args):
+def snippet_known(snapshot):
+    tracker = load_json(CK_ATTEMPTS_PATH, None)
+    known = lesson_ids(tracker["seen"] if tracker else snapshot["lessons"])
+    for row in separate():
+        course = row["course"]
+        if not course_seeded(snapshot["lessons"], course):
+            for key in course_lessons(known, course):
+                del known[key]
+    return known
+
+
+def requested_courses(items, lookback, config, snapshot, count_pools):
+    closed_through = load_json(STATE_PATH, {}).get("closed_through") or ""
+    requested = {
+        course for item in items
+        if item["day"] and (course := round_course(item, config)) is not None
+        and (needs_result(item, lookback, config) or item["day"].isoformat() > closed_through)
+    }
+    if count_pools:
+        pool = snapshot.get("pool") or {}
+        for _, side in POOL_MARKERS:
+            for row in turns(side, config):
+                if "field" not in row or row["always"]:
+                    continue
+                if row["kind"] == "open":
+                    ready = course_seeded(snapshot.get("lessons", {}), row["course"])
+                elif row["kind"] == "band":
+                    stock = pool.get(row["family"]) or {}
+                    ready = stock.get("new") is not None and not stock.get("error")
+                else:
+                    ready = row["family"] in pool
+                if not ready:
+                    requested.add(row["course"])
+    return requested
+
+
+def prepare(args, *, items=None, write=True, count_pools=True):
     plan = load_json(PLAN_PATH, None)
     snapshot = load_json(CK_SNAPSHOT_PATH, None)
     if snapshot is None and not args.full:
@@ -3180,29 +3646,30 @@ def prepare(args):
         prepare_misses(snapshot, args.limit)
         return
     config = settings(plan)
-    items = load_items(chess_lists(plan))
+    if items is None:
+        items = load_items(chess_lists(plan))
     today = datetime.date.today()
     lookback = today - datetime.timedelta(days=LOOKBACK_DAYS)
     spans = {}
     for item in tracked_ranges(items, today, config):
         span = defense_range(item, config)
         spans[span] = spans.get(span, False) or needs_result(item, lookback, config)
+    topics = only("topics")
     ranges = [
-        {"course": DEFENSE_COURSE, "lesson": DEFENSE_LEVEL_LESSONS[span[0]], "from": span[1], "to": span[2], "lines": lines}
+        {"course": topics["course"], "lesson": topics["levels"][span[0]][0], "from": span[1], "to": span[2], "lines": lines}
         for span, lines in sorted(spans.items())
     ]
-    tracker = load_json(CK_ATTEMPTS_PATH, None)
-    known = {} if args.full else lesson_ids(tracker["seen"] if tracker else snapshot["lessons"])
-    if not args.full and len(all_attack_lessons(snapshot["lessons"])) != ALL_ATTACK_LESSONS:
-        for key in all_attack_lessons(known):
-            del known[key]
+    known = {} if args.full else snippet_known(snapshot)
     chapters = sorted(chapter_names(PLANS_DIR))
     pool = (snapshot or {}).get("pool") or {}
-    attack = pool.get("attack") or {}
-    os.makedirs(os.path.dirname(CK_SNIPPET_PATH), exist_ok=True)
-    with open(CK_SNIPPET_PATH, "w", encoding="utf-8") as f:
-        f.write(render_snippet(args.full, known, ranges, [], chapters, attack.get("lessons", {})))
-    print(CK_SNIPPET_PATH)
+    requested = requested_courses(items, lookback, config, snapshot or {}, count_pools)
+    snippet = render_snippet(args.full, known, ranges, [], chapters, count_pools=count_pools, pool=pool, requested=requested)
+    if write:
+        os.makedirs(os.path.dirname(CK_SNIPPET_PATH), exist_ok=True)
+        with open(CK_SNIPPET_PATH, "w", encoding="utf-8") as f:
+            f.write(snippet)
+        print(CK_SNIPPET_PATH)
+    return snippet
 
 
 def save_snapshot(args):
@@ -3211,18 +3678,29 @@ def save_snapshot(args):
         raise RuntimeError(f"{args.json} is not a successful prepare --full result")
     snapshot = {"at": result["at"], "lessons": result["lessons"]}
     previous = load_json(CK_SNAPSHOT_PATH, {}) or {}
-    attack = all_attack_lessons(snapshot["lessons"])
-    if attack and len(attack) != ALL_ATTACK_LESSONS:
-        raise RuntimeError("incomplete course 26 snapshot")
-    if not attack:
-        snapshot["lessons"].update(all_attack_lessons(previous.get("lessons", {})))
-        if result.get("allAttackError"):
-            log(f"ck-attack: not read ({result['allAttackError']})")
-    elif len(all_attack_lessons(previous.get("lessons", {}))) != ALL_ATTACK_LESSONS:
-        tracker = load_json(CK_ATTEMPTS_PATH, None)
-        if tracker:
-            tracker["seen"].update(lesson_ids(attack))
-            save_json(CK_ATTEMPTS_PATH, tracker)
+    for row in separate():
+        course, field = row["course"], row["field"]
+        batch = course_lessons(snapshot["lessons"], course)
+        prior = course_lessons(previous.get("lessons", {}), course)
+        error = result.get(field + "Error")
+        totals = chapter_totals(result, row) if row["kind"] == "chapters" else None
+        if batch and (not course_seeded(batch, course) or (row["kind"] == "chapters" and not totals)):
+            error = f"incomplete course {course} snapshot"
+            if not row["strict"]:
+                raise RuntimeError(error)
+        if not batch or error:
+            for key in batch:
+                del snapshot["lessons"][key]
+            snapshot["lessons"].update(prior)
+            if error:
+                log(f"{row['tag']}: not read ({error})")
+        elif not course_seeded(prior, course):
+            tracker = load_json(CK_ATTEMPTS_PATH, None)
+            if tracker:
+                tracker["seen"].update(lesson_ids(batch))
+                save_json(CK_ATTEMPTS_PATH, tracker)
+            if row["strict"]:
+                log(absorbed_line(course, {key: len(tasks) for key, tasks in batch.items()}, totals))
     if "pool" in previous:
         snapshot["pool"] = previous["pool"]
     save_json(CK_SNAPSHOT_PATH, snapshot)
@@ -3239,7 +3717,6 @@ def import_misses(args):
     added = merge_misses(result, load_json(CK_SNAPSHOT_PATH, {"lessons": {}}), attempts, misses)
     save_json(CK_MISSES_PATH, misses)
     log(f"misses: {added} imported, {len(result.get('failed') or [])} could not be fetched, {len(misses)} in ck_misses.json")
-    log(ck_deck_report(misses))
 
 
 def backfill_study(args):
@@ -3262,10 +3739,6 @@ def print_ck_weekly(args):
     print(json.dumps(ck_weekly(load_json(CK_ATTEMPTS_PATH, {"attempts": []})["attempts"]), ensure_ascii=False, indent=2))
 
 
-def print_ck_deck(args):
-    print(ck_deck_report(dry_run=args.dry_run))
-
-
 COMMANDS = {
     "prepare": prepare,
     "snapshot": save_snapshot,
@@ -3273,9 +3746,9 @@ COMMANDS = {
     "catchup": catchup,
     "apply": apply,
     "ck-now": ck_now,
+    "board-now": board_now,
     "study-log": backfill_study,
     "ck-weekly": print_ck_weekly,
-    "ck-deck": print_ck_deck,
 }
 
 
@@ -3294,8 +3767,8 @@ def parse_args():
     study_parser.add_argument("--day", action="append", default=[])
     study_parser.add_argument("--kind", action="append", default=[])
     commands.add_parser("ck-weekly")
-    commands.add_parser("ck-deck").add_argument("--dry-run", action="store_true")
     commands.add_parser("catchup").add_argument("--dry-run", action="store_true")
+    commands.add_parser("board-now").add_argument("--dry-run", action="store_true")
     for name in ("apply", "ck-now"):
         command = commands.add_parser(name)
         command.add_argument("--dry-run", action="store_true")

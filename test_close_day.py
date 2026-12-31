@@ -1,7 +1,9 @@
 import argparse
 import ast
+import atexit
 import contextlib
 import datetime
+import hashlib
 import importlib.util
 import inspect
 import io
@@ -12,6 +14,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+import threading
 import time
 import unittest
 import zoneinfo
@@ -23,7 +26,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import add_days
 import close_day as cd
+import courses
 import restore_items
+from test_courses import live_courses, snippet_pages
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 ATTEMPTS = os.path.join(FIXTURES, "attempts")
@@ -39,7 +44,6 @@ def setUpModule():
     unittest.addModuleCleanup(stack.close)
     stack.enter_context(mock.patch.dict(os.environ, CHESSCOM_USERNAME=""))
     stack.enter_context(mock.patch.object(cd, "PLANS_DIR", os.path.join(FIXTURES, "no-plans")))
-    stack.enter_context(mock.patch.object(cd, "EXTERNAL_CARDS_PATH", os.path.join(FIXTURES, "no-board", "external.jsonl")))
     stack.enter_context(mock.patch.object(cd.urllib.request, "urlopen", side_effect=AssertionError("unexpected network call")))
     for module in (cd, add_days):
         stack.enter_context(mock.patch.object(module, "run_reminders", side_effect=AssertionError("unexpected Reminders call")))
@@ -51,9 +55,8 @@ DAY = datetime.date(2026, 12, 1)
 TODAY = datetime.date(2026, 12, 2)
 SLOTS = [
     {"name": "Rapid game 1", "aliases": ["Rapid game one (old name)"], "body": "@game", "category": "games"},
-    {"name": "Threat quiz x10", "aliases": ["Threat quiz (old name)"], "body": "@threat_quiz", "category": "puzzles"},
     {"name": "Mistake review", "body": "@mistake_deck", "category": "puzzles"},
-    {"name": "Safety check x10", "body": "@safety_check", "category": "puzzles"},
+    {"name": "Safety check x10", "aliases": ["Safety check (old name)"], "body": "@safety_check", "category": "puzzles"},
     {"name": "Forcing scan ×10", "body": "@forcing_scan", "category": "puzzles"},
     {"name": "Chess King 10 tasks ①", "body": "@ck", "category": "chess_king"},
     {"name": "Chess King 10 tasks ②", "body": "@ck", "category": "chess_king"},
@@ -76,7 +79,7 @@ MARKERS = {
     "progress": ["Progress", "Partial"],
     "ahead": ["Solved ahead", "Early"],
     "carried": ["(moved from {day})", "(carried from {day})"],
-    "override": ["Changed by hand", "Manual change"],
+    "override": ["Changed by hand", "Weakness round", "Manual change"],
     "paused": ["Paused", "On hold"],
     "why": ["Why this round · week of {day} · {index}/{total}", "Reason · {day} · {index}/{total}"],
     "topup_why": ["Why this round · week of {day} · top-up {n}", "Reason · {day} · top-up {n}"],
@@ -103,7 +106,7 @@ PLAN = {
     "clock_checkpoints": [[10, 14], [20, 10], [30, 6], [40, 3]],
     "clock_time_control": "900+10",
     "markers": MARKERS,
-    "texts": {"game": "g", "threat_quiz": "q", "mistake_deck": "d", "safety_check": "s", "forcing_scan": "f", "ck_mate_defense": "Solve ten", "ck": "c"},
+    "texts": {"game": "g", "mistake_deck": "d", "safety_check": "s", "forcing_scan": "f", "ck_mate_defense": "Solve ten", "ck": "c"},
     "templates": {"weekday": SLOTS, "saturday": SLOTS, "sunday": SLOTS},
     "queues": {},
     "fallback": {},
@@ -111,28 +114,27 @@ PLAN = {
 BOARD_PLAN = dict(
     PLAN,
     partial_min_share=1.0,
-    texts=dict(PLAN["texts"], board_drills="Solve all six.\nWhy: practise each part."),
+    texts=dict(PLAN["texts"], board_drills="Solve all five.\nWhy: practise each part."),
     templates={name: [
         SLOTS[0],
         {"name": "Chess Coach Board drills", "body": "@board_drills", "category": "puzzles"},
-        *SLOTS[5:],
+        *SLOTS[4:],
         {"name": "Mate defense ×10", "body": "@ck_mate_defense", "category": "puzzles", "weekdays": [0, 2, 4, 6]},
     ] for name in PLAN["templates"]},
     paused_slots=[
-        dict(SLOTS[1], name="Threat quiz ×10"),
-        dict(SLOTS[4], name="Tactic or not? ×10", aliases=["Forcing scan ×10"]),
-        dict(SLOTS[3], name="Safety check ×10"),
-        SLOTS[2],
+        dict(SLOTS[3], name="Tactic or not? ×10", aliases=["Forcing scan ×10"]),
+        dict(SLOTS[2], name="Safety check ×10"),
+        SLOTS[1],
     ],
 )
 with mock.patch.dict(os.environ, CHESSCOM_USERNAME=""):
     CONFIG = cd.settings(PLAN)
 ZONE = CONFIG["timezone"]
 
-THREATS_DONE = (
+SAFETY_DONE = (
     "[Result · 12/1 done · auto-checked]\n"
-    "11 answered · right first try 8/11 (threat 4/6 · no threat 3/3 · free piece 1/2) · "
-    "missed threats: Knight c2 fork (Nxc2+) · Rook d1 mate (Rd1#)"
+    "11 answered · right first try 8/11 (unsafe 4/6, flagged 5/6 · safe 4/5) · false alarms 1 · median 9 s/card · "
+    "missed unsafe: Nd5 (hung a piece) · f3 (allowed mate)"
 )
 DECK_DONE = (
     "[Result · 12/1 done · auto-checked]\n"
@@ -147,17 +149,17 @@ def item(item_id, title, day=DAY, completed=False, notes="link", slot=cd.NO_SLOT
 
 
 class FakeBoard:
-    # Threats and deck use the saved board answers. Tests can serve other answers or omit a mode.
+    # Safety and deck use the saved board answers. Tests can serve other answers or omit a mode.
     def __init__(self, fixtures=True):
         self.answers = {mode: {"mode": mode, "docs": {}, "records": {}} for mode in ("scan", "safety")}
         self.answers["deck"] = {"mode": "deck", "docs": {}, "records": {}, "queue": {}}
-        for mode in ("threats", "deck") if fixtures else ():
+        for mode in ("safety", "deck") if fixtures else ():
             with open(os.path.join(ATTEMPTS, f"{mode}.json"), encoding="utf-8") as f:
                 self.answers[mode] = json.load(f)
         self.failures = {}
         self.calls = []
 
-    def load(self, mode):
+    def load(self, mode, config):
         self.calls.append(mode)
         if mode in self.failures:
             raise self.failures[mode]
@@ -192,16 +194,16 @@ class BoardTestCase(unittest.TestCase):
 class PuzzleCloseTest(BoardTestCase):
     def test_settle_puzzle_appends_a_ticked_result_after_progress(self):
         notes = "link\n\n[Progress · 12/1] 6/10 solved"
-        puzzle = item("p", "Threat quiz x10", completed=True, notes=notes)
+        puzzle = item("p", "Safety check x10", completed=True, notes=notes)
         ops = {}
         verdict = cd.settle_puzzle(puzzle, ops, DAY, "below_threshold", [], CONFIG)
         self.assertEqual(verdict, "ticked")
-        self.assertEqual(ops["p"]["body"], notes + "\n\n[Result · 12/1 auto-checked] (ticked by hand)\nnothing found in the records")
+        self.assertEqual(ops["p"]["body"], notes + "\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\nnothing found in the records")
 
     def test_a_paused_item_is_neither_settled_nor_counted(self):
         # A paused item is closed by the pause itself; the overnight check must not add a "ticked by hand" result.
-        paused = item("t", "Threat quiz x10", completed=True, notes="link\n\n[Paused · 12/1] moving to the Chess Coach Board")
-        legacy = item("t2", "Threat quiz x10", completed=True, notes="link\n\n[On hold · 12/1] older marker form")
+        paused = item("s", "Safety check x10", completed=True, notes="link\n\n[Paused · 12/1] moving to the Chess Coach Board")
+        legacy = item("s2", "Safety check x10", completed=True, notes="link\n\n[On hold · 12/1] older marker form")
         ops, report = self.run_check([paused, legacy, item("d", "Mistake review")])
         self.assertEqual(set(ops), {"d"})
         self.assertEqual(ops["d"], {"id": "d", "body": "link\n\n" + DECK_DONE, "completed": True})
@@ -216,7 +218,7 @@ class PuzzleCloseTest(BoardTestCase):
         plan = dict(PLAN, templates={"weekday": template, "saturday": template, "sunday": template})
         ops, report = self.run_check([item("u", "Tactic or not? ×10")], plan=plan)
         self.assertEqual((ops, report), ({}, ["puzzles: 2026-12-01..2026-12-01 checked (1 untouched)"]))
-        ticked = "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nnothing found in the records"
+        ticked = "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\nnothing found in the records"
         ops, report = self.run_check([item("k", "Tactic or not? ×10", completed=True)], plan=plan)
         self.assertEqual(ops, {"k": {"id": "k", "body": ticked, "completed": True}})
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (1 ticked)"])
@@ -225,11 +227,11 @@ class PuzzleCloseTest(BoardTestCase):
 
     def test_items_of_a_slot_moved_to_paused_slots_are_still_settled_by_name(self):
         # The night after the pause, the day being closed still has its quiz item from before the pause.
-        threat = next(slot for slot in SLOTS if slot["body"] == "@threat_quiz")
-        template = [slot for slot in SLOTS if slot is not threat]
-        plan = dict(PLAN, templates={"weekday": template, "saturday": template, "sunday": template}, paused_slots=[threat])
-        ops, _ = self.run_check([item("t", "Threat quiz (old name)"), item("d", "Mistake review")], plan=plan)
-        self.assertEqual(ops["t"], {"id": "t", "body": "link\n\n" + THREATS_DONE, "completed": True})
+        safety = next(slot for slot in SLOTS if slot["body"] == "@safety_check")
+        template = [slot for slot in SLOTS if slot is not safety]
+        plan = dict(PLAN, templates={"weekday": template, "saturday": template, "sunday": template}, paused_slots=[safety])
+        ops, _ = self.run_check([item("s", "Safety check (old name)"), item("d", "Mistake review")], plan=plan)
+        self.assertEqual(ops["s"], {"id": "s", "body": "link\n\n" + SAFETY_DONE, "completed": True})
         self.assertEqual(ops["d"], {"id": "d", "body": "link\n\n" + DECK_DONE, "completed": True})
 
     def unanswer(self, mode, card_id):
@@ -238,27 +240,27 @@ class PuzzleCloseTest(BoardTestCase):
     def test_full_day_ticks_both_items_with_result_blocks(self):
         # 11 answers fall on the 12/1 training day, which runs from 03:00 KST: one at 03:10 KST counts, one at 03:30 KST
         # on 12/2 does not, and one re-answer of an older position counts with its 12/1 try.
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review")])
-        self.assertEqual(ops["t"], {"id": "t", "body": "link\n\n" + THREATS_DONE, "completed": True})
+        ops, report = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review")])
+        self.assertEqual(ops["s"], {"id": "s", "body": "link\n\n" + SAFETY_DONE, "completed": True})
         self.assertEqual(ops["d"], {"id": "d", "body": "link\n\n" + DECK_DONE, "completed": True})
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 done)"])
 
     def test_item_with_a_legacy_name_is_still_found(self):
-        ops, _ = self.run_check([item("t", "Threat quiz (old name)")])
-        self.assertEqual(ops["t"]["body"], "link\n\n" + THREATS_DONE)
+        ops, _ = self.run_check([item("s", "Safety check (old name)")])
+        self.assertEqual(ops["s"]["body"], "link\n\n" + SAFETY_DONE)
 
     def test_short_day_completes_items_with_partial_results(self):
         for ply in (23, 27, 29, 33, 35):
-            self.unanswer("threats", f"thr-900000000001-{ply}")
+            self.unanswer("safety", f"saf-900000000001-{ply}")
         # One review that was due on 12/1 is left untouched.
         self.board.doc("deck", "mis-900000000001-12")["history"].pop()
-        ops, _ = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review")])
+        ops, _ = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review")])
         self.assertEqual(
-            ops["t"]["body"],
-            "link\n\n[Result · 12/1 partial · auto-checked]\n6 answered · right first try 3/6 (threat 1/3 · no threat 2/2 · free piece 0/1) · "
-            "missed threats: Knight c2 fork (Nxc2+) · Rook d1 mate (Rd1#)",
+            ops["s"]["body"],
+            "link\n\n[Result · 12/1 partial · auto-checked]\n6 answered · right first try 3/6 (unsafe 1/3, flagged 2/3 · safe 2/3) · false alarms 1 · "
+            "median 8 s/card · missed unsafe: Nd5 (hung a piece) · f3 (allowed mate)",
         )
-        self.assertTrue(ops["t"]["completed"])
+        self.assertTrue(ops["s"]["completed"])
         self.assertIn("12 answered of 13 (3 due + 10 new)", ops["d"]["body"])
         self.assertTrue(ops["d"]["body"].startswith("link\n\n[Result · 12/1 partial · auto-checked]"))
         self.assertTrue(ops["d"]["completed"])
@@ -273,179 +275,77 @@ class PuzzleCloseTest(BoardTestCase):
         docs = {card["id"]: {"history": [{"at": "2026-12-01T09:00:00.000Z", "ok": False}]} for card in cards}
         self.board.put("deck", cards, docs, {"2026-12-01": {"due": 0, "new": 3}})
         ops, _ = self.run_check([item("d", "Mistake review")])
-        self.assertIn("right first try 0/3 (games 0/1 · Chess King 0/2)", ops["d"]["body"])
-        self.assertIn("missed cards: Rd8# (Chess King) · Qxh7+ (external:ck-98-970303) · Qd1 (played Qd8 in 4s)", ops["d"]["body"])
+        self.assertIn("right first try 0/3 · missed cards: Rd8# (Chess King) · Qxh7+ (external:ck-98-970303) · Qd1 (played Qd8 in 4s)",
+                      ops["d"]["body"])
 
     def test_untouched_day_writes_nothing(self):
         # Nothing in the fixtures was answered on 11/27.
-        ops, report = self.run_check([item("t", "Threat quiz x10", day=DAY - datetime.timedelta(days=4))],
+        ops, report = self.run_check([item("s", "Safety check x10", day=DAY - datetime.timedelta(days=4))],
                                      {"closed_through": "2026-11-26"})
         self.assertEqual(ops, {})
         self.assertIn("untouched", report[0])
 
     def test_hand_ticked_item_gets_marked_result(self):
         for ply in (23, 27, 29, 33, 35):
-            self.unanswer("threats", f"thr-900000000001-{ply}")
-        ops, _ = self.run_check([item("t", "Threat quiz x10", completed=True)])
-        self.assertTrue(ops["t"]["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n6 answered"))
+            self.unanswer("safety", f"saf-900000000001-{ply}")
+        ops, _ = self.run_check([item("s", "Safety check x10", completed=True)])
+        self.assertTrue(ops["s"]["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n6 answered"))
 
     def test_item_with_a_block_already_is_left_alone(self):
-        ops, report = self.run_check([item("t", "Threat quiz x10", notes="link\n\n[Result · 12/1 partial · auto-checked]\n3 answered")])
+        ops, report = self.run_check([item("s", "Safety check x10", notes="link\n\n[Result · 12/1 partial · auto-checked]\n3 answered")])
         self.assertEqual(ops, {})
         self.assertIn("1 already", report[0])
 
     def test_block_in_a_legacy_form_also_counts(self):
-        ops, report = self.run_check([item("t", "Threat quiz x10", notes="link\n\n[Outcome · 12/1 partial · auto-checked]\n3 answered")])
+        ops, report = self.run_check([item("s", "Safety check x10", notes="link\n\n[Outcome · 12/1 partial · auto-checked]\n3 answered")])
         self.assertEqual(ops, {})
         self.assertIn("1 already", report[0])
 
     def test_a_quiz_the_board_lacks_has_no_answers_but_still_records_a_hand_tick(self):
         # Until its board mode ships, a quiz reads as answered nowhere: open items stay untouched and a hand-ticked
         # one gets the "ticked by hand" result, as with the frozen dump before.
-        for mode in ("threats", "deck"):
+        for mode in ("safety", "deck"):
             del self.board.answers[mode]
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review", completed=True)])
-        self.assertEqual(ops, {"d": {"id": "d", "body": "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nnothing found in the records", "completed": True}})
+        ops, report = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review", completed=True)])
+        self.assertEqual(ops, {"d": {"id": "d", "body": "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\nnothing found in the records", "completed": True}})
         self.assertEqual(
             report,
-            ["puzzles: threats unavailable (not on the board yet)", "puzzles: deck unavailable (not on the board yet)",
+            ["puzzles: safety unavailable (not on the board yet)", "puzzles: deck unavailable (not on the board yet)",
              "puzzles: 2026-12-01..2026-12-01 checked (1 ticked, 1 untouched)"],
         )
 
     def test_a_failing_call_leaves_that_quiz_untouched_and_the_others_are_checked(self):
-        self.board.failures["threats"] = ValueError("RuntimeError: made-up failure")
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review", completed=True)])
+        self.board.failures["safety"] = ValueError("RuntimeError: made-up failure")
+        ops, report = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review", completed=True)])
         self.assertEqual(set(ops), {"d"})
-        self.assertEqual(report[0], "puzzles: threats unavailable (RuntimeError: made-up failure)")
+        self.assertEqual(report[0], "puzzles: safety unavailable (RuntimeError: made-up failure)")
 
     def test_an_unreadable_answer_leaves_that_quiz_untouched(self):
         # Every day of the quiz is read before anything is written, so a bad answer writes nothing for it.
-        self.board.doc("threats", "thr-900000000001-15")["history"] = "not a list"
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review")])
+        self.board.doc("safety", "saf-900000000001-15")["history"] = "not a list"
+        ops, report = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review")])
         self.assertEqual(set(ops), {"d"})
-        self.assertEqual(report[0], "puzzles: threats unavailable ('str' object has no attribute 'get')")
+        self.assertEqual(report[0], "puzzles: safety unavailable ('str' object has no attribute 'get')")
 
     def test_a_bad_answer_on_a_later_day_writes_nothing_for_the_earlier_day_either(self):
         # Closing 11/30 and 12/1 together: 11/30 reads fine, 12/1 hits an unreadable time, so neither is written.
-        docs = {"thr-900000000006-31": {"history": [{"at": "2026-11-30T01:00:00.000Z", "ok": True, "expected": "threat"}, {"at": "not a time"}]}}
-        self.board.put("threats", [{"id": "thr-900000000006-31", "expected": "threat"}], docs)
-        earlier = item("t0", "Threat quiz x10", day=DAY - datetime.timedelta(days=1))
-        ops, report = self.run_check([earlier, item("t", "Threat quiz x10")], {"closed_through": "2026-11-29"})
+        docs = {"saf-900000000006-31": {"history": [{"at": "2026-11-30T01:00:00.000Z", "ok": True, "expected": "safe"}, {"at": "not a time"}]}}
+        self.board.put("safety", [{"id": "saf-900000000006-31", "expected": "safe"}], docs)
+        earlier = item("s0", "Safety check x10", day=DAY - datetime.timedelta(days=1))
+        ops, report = self.run_check([earlier, item("s", "Safety check x10")], {"closed_through": "2026-11-29"})
         self.assertEqual(ops, {})
-        self.assertTrue(report[0].startswith("puzzles: threats unavailable (Invalid isoformat string"), report[0])
+        self.assertTrue(report[0].startswith("puzzles: safety unavailable (Invalid isoformat string"), report[0])
 
     def test_a_quiz_with_no_answers_leaves_its_item_untouched(self):
-        self.board.answers["threats"]["docs"] = {}
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("d", "Mistake review")])
-        self.assertNotIn("t", ops)
+        self.board.answers["safety"]["docs"] = {}
+        ops, report = self.run_check([item("s", "Safety check x10"), item("d", "Mistake review")])
+        self.assertNotIn("s", ops)
         self.assertTrue(ops["d"]["completed"])
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (1 done, 1 untouched)"])
 
     def test_a_quiz_with_no_items_is_not_asked_for(self):
         self.run_check([item("d", "Mistake review")])
         self.assertEqual(self.board.calls, ["deck"])
-
-
-class ThreatCloseTest(BoardTestCase):
-    FOUR = "right first try 2/4 (threat 0/1 · no threat 1/1 · free piece 1/2) · missed threats: Knight c2 fork (Nxc2+)"
-
-    def serve(self, plies, queue=None):
-        answer = self.board.answers["threats"]
-        ids = [f"thr-900000000001-{ply}" for ply in plies]
-        self.board.put("threats", [answer["records"][i] for i in ids], {i: answer["docs"][i] for i in ids}, queue)
-
-    def check(self, completed=False):
-        ops, report = self.run_check([item("t", "Threat quiz x10", completed=completed)])
-        return ops.get("t"), report
-
-    def test_ten_answers_finish_the_item_with_the_board_line(self):
-        self.serve(range(15, 35, 2))
-        op, report = self.check()
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
-                              "10 answered · right first try 7/10 (threat 3/5 · no threat 3/3 · free piece 1/2) · "
-                              "missed threats: Knight c2 fork (Nxc2+) · Rook d1 mate (Rd1#)"})
-        self.assertIn("1 done", report[0])
-
-    def test_four_answers_get_the_verdict_for_the_number_served(self):
-        for served, header, verdict in ((4, "[Result · 12/1 done · auto-checked]", "done"), (6, "[Result · 12/1 partial · auto-checked]", "partial")):
-            with self.subTest(served=served):
-                self.serve((15, 17, 25, 33), queue={DAY.isoformat(): served})
-                op, report = self.check()
-                expected = {"id": "t", "completed": True, "body": f"link\n\n{header}\n4 answered of {served} served · " + self.FOUR}
-                self.assertEqual(op, expected)
-                self.assertIn(f"1 {verdict}", report[0])
-
-    def test_a_full_or_missing_queue_keeps_the_ten_card_goal(self):
-        for queue in ({DAY.isoformat(): 10}, {"2026-11-30": 4}, {}, None):
-            with self.subTest(queue=queue):
-                self.serve((15, 17, 25, 33), queue=queue)
-                op, report = self.check()
-                self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n4 answered · " + self.FOUR})
-                self.assertIn("1 partial", report[0])
-
-    def test_no_answers_are_untouched_even_when_zero_cards_were_served(self):
-        self.serve([], queue={DAY.isoformat(): 0})
-        op, _ = self.check()
-        self.assertIsNone(op)
-        self.serve([], queue={DAY.isoformat(): 4})
-        op, report = self.check()
-        self.assertIsNone(op)
-        self.assertIn("1 untouched", report[0])
-
-    def test_one_am_counts_toward_the_previous_training_day(self):
-        self.serve((17,), queue={DAY.isoformat(): 1})
-        self.board.doc("threats", "thr-900000000001-17")["history"][0]["at"] = "2026-12-02T01:00:00+09:00"
-        op, _ = self.check()
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
-                              "1 answered of 1 served · right first try 1/1 (no threat 1/1)"})
-
-    def test_only_the_first_answer_across_a_card_and_its_copy_counts(self):
-        self.serve((15, 35))
-        card_id, copy_id = "thr-900000000001-15", "thr-900000000001-35"
-        records = self.board.answers["threats"]["records"]
-        records[copy_id] = dict(records[card_id], id=copy_id, alias_of=card_id)
-        first = self.board.doc("threats", card_id)["history"][0]
-        at = "2026-12-01T09:30:00.000Z"
-        self.board.doc("threats", copy_id)["history"] = [
-            dict(first, id=f"{copy_id}@{at}", at=at),
-            dict(first, id=f"{copy_id}@{first['at']}", answer="c2", ok=True),
-        ]
-        first.update(answer="c2", ok=True)
-        op, _ = self.check()
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n1 answered · right first try 0/1 (threat 0/1) · "
-                              "missed threats: Knight c2 fork (Nxc2+)"})
-
-    def test_a_short_day_ticked_by_hand_keeps_the_score(self):
-        self.serve((15, 17, 25, 33), queue={DAY.isoformat(): 6})
-        op, report = self.check(completed=True)
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n"
-                              "4 answered of 6 served · " + self.FOUR})
-        self.assertIn("1 ticked", report[0])
-
-    def test_free_piece_answers_count_in_the_score_and_never_as_missed_threats(self):
-        self.serve((25, 33))
-        op, _ = self.check()
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n2 answered · right first try 1/2 (free piece 1/2)"})
-
-    def test_misses_use_the_card_id_without_pv_and_list_at_most_three(self):
-        self.serve((15, 19, 23, 27))
-        del self.board.answers["threats"]["records"]["thr-900000000001-15"]["pv"]
-        for ply in (23, 27):
-            self.board.doc("threats", f"thr-900000000001-{ply}")["history"][0]["ok"] = False
-        op, _ = self.check()
-        self.assertEqual(op, {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n4 answered · right first try 0/4 (threat 0/4) · "
-                              "missed threats: thr-900000000001-15 · Rook d1 mate (Rd1#) · Bishop e4 takes (Bxe4) +1 more"})
-
-    def test_threats_and_safety_each_use_their_own_queue(self):
-        self.serve((15, 17, 25, 33), queue={DAY.isoformat(): 4})
-        attempt = safety_attempt("2026-12-01T10:00:00.000Z", "safe", "safe")
-        self.board.put("safety", [{"id": "saf-s1"}], {"saf-s1": {"history": [attempt]}}, {DAY.isoformat(): 6})
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("s", "Safety check x10")])
-        self.assertEqual(ops["t"], {"id": "t", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
-                                    "4 answered of 4 served · " + self.FOUR})
-        self.assertIn("[Result · 12/1 partial · auto-checked]\n1 answered of 6 served", ops["s"]["body"])
-        self.assertTrue(ops["s"]["completed"])
-        self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (1 done, 1 partial)"])
 
 
 SAFETY_LABEL = {"hung_piece": "hung a piece", "allowed_mate": "allowed mate"}
@@ -460,7 +360,7 @@ def safety_attempt(at, expected, answer, ok=None, secs=10.0, move_san="Nd5", kin
 
 
 class SafetyCloseTest(BoardTestCase):
-    # Safety answers as the board's `attempts --mode safety` prints them (B1, main 7980d43), counted on close_day's
+    # Safety answers as the board's `attempts --mode safety` prints them, counted on close_day's
     # training day (03:00 to 03:00 Seoul) with each card's first attempt that day. All ids are made up.
     LINE = ("10 answered · right first try 6/10 (unsafe 3/6, flagged 4/6 · safe 3/4) · false alarms 1 · median 10 s/card"
             " · missed unsafe: f3 (allowed mate) · Bb5 (hung a piece) · Qh5 (hung a piece)")
@@ -539,12 +439,20 @@ class SafetyCloseTest(BoardTestCase):
         op, _ = self.check(item("s", "Safety check x10"))
         self.assertIsNone(op)
 
+    def test_four_served_cards_without_an_answer_leave_the_item_untouched(self):
+        self.serve([], queue={"2026-12-01": 4})
+        op, report = self.check(item("s", "Safety check x10"))
+        self.assertIsNone(op)
+        self.assertIn("1 untouched", report[0])
+
     def test_a_card_played_at_one_in_the_morning_counts_toward_the_previous_training_day(self):
-        attempts = [(card_id, attempt) for card_id, attempt in self.day().items() if card_id != "saf-s4"]
-        attempts.append(("saf-s4", safety_attempt("2026-12-01T16:00:00.000Z", "safe", "safe", secs=12)))
-        self.serve(attempts)
-        op, _ = self.check(item("s", "Safety check x10"))
-        self.assertEqual(op["body"], "link\n\n[Result · 12/1 done · auto-checked]\n" + self.LINE)
+        for at in ("2026-12-01T16:00:00.000Z", "2026-12-02T01:00:00+09:00"):
+            with self.subTest(at=at):
+                attempts = [(card_id, attempt) for card_id, attempt in self.day().items() if card_id != "saf-s4"]
+                attempts.append(("saf-s4", safety_attempt(at, "safe", "safe", secs=12)))
+                self.serve(attempts)
+                op, _ = self.check(item("s", "Safety check x10"))
+                self.assertEqual(op["body"], "link\n\n[Result · 12/1 done · auto-checked]\n" + self.LINE)
 
     def test_only_the_first_attempt_of_each_card_that_day_counts(self):
         attempts = list(self.day().items()) + [("saf-u3", safety_attempt("2026-12-01T11:00:00.000Z", "unsafe", "f3", ok=True, secs=4, move_san="f3", kind="allowed_mate"))]
@@ -552,15 +460,40 @@ class SafetyCloseTest(BoardTestCase):
         op, _ = self.check(item("s", "Safety check x10"))
         self.assertEqual(op["body"], "link\n\n[Result · 12/1 done · auto-checked]\n" + self.LINE)
 
+    def test_only_the_first_answer_across_a_card_and_its_copy_counts(self):
+        # The copy was answered first, and wrong. Later that day it was answered right, and so was the card itself.
+        self.serve([
+            ("saf-u1", safety_attempt("2026-12-01T10:00:00.000Z", "unsafe", "d5", ok=True)),
+            ("saf-u2", safety_attempt("2026-12-01T09:30:00.000Z", "unsafe", "safe")),
+            ("saf-u2", safety_attempt("2026-12-01T10:00:00.000Z", "unsafe", "d5", ok=True)),
+        ])
+        self.board.answers["safety"]["records"]["saf-u2"]["alias_of"] = "saf-u1"
+        op, _ = self.check(item("s", "Safety check x10"))
+        self.assertEqual(op, {"id": "s", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n"
+                              "1 answered · right first try 0/1 (unsafe 0/1, flagged 0/1 · safe 0/0) · false alarms 0 · median 10 s/card · "
+                              "missed unsafe: Nd5 (hung a piece)"})
+
+    def test_misses_use_the_card_id_without_a_move_and_list_at_most_three(self):
+        self.serve([(f"saf-m{n}", safety_attempt(f"2026-12-01T0{n}:00:00.000Z", "unsafe", "safe", move_san=f"Q{n}")) for n in range(1, 5)])
+        del self.board.answers["safety"]["records"]["saf-m1"]["move_san"]
+        op, _ = self.check(item("s", "Safety check x10"))
+        self.assertEqual(op, {"id": "s", "completed": True, "body": "link\n\n[Result · 12/1 partial · auto-checked]\n"
+                              "4 answered · right first try 0/4 (unsafe 0/4, flagged 0/4 · safe 0/0) · false alarms 0 · median 10 s/card · "
+                              "missed unsafe: saf-m1 · Q2 (hung a piece) · Q3 (hung a piece) +1 more"})
+
     def test_a_record_without_a_kind_label_shows_the_move_alone(self):
         self.serve([(card_id, attempt) for card_id, attempt in self.day().items() if card_id == "saf-u3"], labels=False)
         op, _ = self.check(item("s", "Safety check x10"))
         self.assertTrue(op["body"].endswith("missed unsafe: f3"), op["body"])
 
     def test_hand_ticked_short_day_is_marked(self):
-        self.serve(self.four())
-        op, _ = self.check(item("s", "Safety check x10", completed=True))
-        self.assertTrue(op["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n4 answered"), op["body"])
+        for queue, answered in ((None, "4 answered"), ({"2026-12-01": 6}, "4 answered of 6 served")):
+            with self.subTest(queue=queue):
+                self.serve(self.four(), queue=queue)
+                op, report = self.check(item("s", "Safety check x10", completed=True))
+                self.assertEqual(op, {"id": "s", "completed": True, "body": "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
+                                      f"{answered} · " + self.FOUR})
+                self.assertIn("1 ticked", report[0])
 
     def test_rerun_on_a_settled_item_changes_nothing(self):
         self.serve(self.day().items())
@@ -570,16 +503,28 @@ class SafetyCloseTest(BoardTestCase):
         self.assertIn("1 already", report[0])
 
     def test_no_safety_answers_leave_the_item_untouched(self):
+        self.serve([])
         op, report = self.check(item("s", "Safety check x10"))
         self.assertIsNone(op)
         self.assertIn("1 untouched", report[0])
 
-    def test_threat_and_safety_items_are_settled_side_by_side(self):
+    def test_safety_and_tactic_or_not_items_are_settled_side_by_side(self):
         self.serve(self.day().items())
-        ops, report = self.run_check([item("t", "Threat quiz x10"), item("s", "Safety check x10")])
-        self.assertEqual(ops["t"]["body"], "link\n\n" + THREATS_DONE)
+        ScanCloseTest.serve(self, ScanCloseTest.day(self).items())
+        ops, report = self.run_check([item("s", "Safety check x10"), item("f", "Forcing scan ×10")])
         self.assertEqual(ops["s"]["body"], "link\n\n[Result · 12/1 done · auto-checked]\n" + self.LINE)
+        self.assertEqual(ops["f"]["body"], "link\n\n[Result · 12/1 done · auto-checked]\n" + ScanCloseTest.LINE)
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 done)"])
+
+    def test_safety_and_tactic_or_not_each_use_their_own_queue(self):
+        self.serve(self.four(), queue={"2026-12-01": 4})
+        ScanCloseTest.serve(self, [("scn-n1", scan_attempt("2026-12-01T10:00:00.000Z", "no_tactic", "no_tactic"))], {"2026-12-01": 6})
+        ops, report = self.run_check([item("s", "Safety check x10"), item("f", "Forcing scan ×10")])
+        self.assertEqual(ops["s"], {"id": "s", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
+                                    "4 answered of 4 served · " + self.FOUR})
+        self.assertIn("[Result · 12/1 partial · auto-checked]\n1 answered of 6 served", ops["f"]["body"])
+        self.assertTrue(ops["f"]["completed"])
+        self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (1 done, 1 partial)"])
 
     def test_safety_item_is_not_carried(self):
         self.assertIsNone(cd.stream_of(item("s", "Safety check x10"), CONFIG))
@@ -659,9 +604,9 @@ class DeckCloseTest(BoardTestCase):
     def test_a_hand_tick_on_a_partial_day_keeps_the_line(self):
         self.serve(self.answers(3), {"2026-12-01": {"due": 2, "new": 8}})
         op, _ = self.check(completed=True)
-        self.assertTrue(op["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n3 answered of 10"), op["body"])
+        self.assertTrue(op["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n3 answered of 10"), op["body"])
 
-    def test_mixed_day_splits_the_first_answers_by_source(self):
+    def test_mixed_day_scores_the_first_answers_of_all_cards_together(self):
         game = {"id": "mis-900000000009-11", "played_san": "Rd1", "best_san": "Rd8#"}
         ck = {"id": "external:ck-98-970303", "best_san": "Qxh7+", "label": "Chess King"}
         other = {"id": "external:other-1", "best_san": "Nd5"}
@@ -672,18 +617,8 @@ class DeckCloseTest(BoardTestCase):
         op, _ = self.check()
         self.assertEqual(
             op["body"], "link\n\n[Result · 12/1 done · auto-checked]\n3 answered of 3 (1 due + 2 new) · "
-            "right first try 2/3 (games 1/1 · Chess King 0/1) · median 8 s/card · missed cards: Qxh7+ (Chess King)",
+            "right first try 2/3 · median 8 s/card · missed cards: Qxh7+ (Chess King)",
         )
-
-    def test_ck_only_day_keeps_the_original_score_line(self):
-        ck = {"id": "external:ck-98-970303", "best_san": "Qxh7+"}
-        game = {"id": "mis-900000000009-11", "played_san": "Rd1", "best_san": "Rd8#"}
-        docs = {ck["id"]: {"history": [deck_attempt("2026-12-01T09:00:00Z", True)]},
-                game["id"]: {"history": [deck_attempt("2026-11-30T09:00:00Z", True)]}}
-        self.board.put("deck", [ck, game], docs, {DAY.isoformat(): {"due": 1, "new": 0}})
-        op, _ = self.check()
-        self.assertEqual(op["body"], "link\n\n[Result · 12/1 done · auto-checked]\n1 answered of 1 (1 due + 0 new) · "
-                         "right first try 1/1 · median 8 s/card")
 
 
 class MergedCardTest(BoardTestCase):
@@ -705,14 +640,14 @@ class MergedCardTest(BoardTestCase):
             "missed cards: d4 (played Nf3 in 1s)",
         )
 
-    def test_threat_copies_count_once(self):
-        records = [{"id": "thr-900000000006-31", "expected": "threat"},
-                   {"id": "thr-900000000006-35", "expected": "threat", "alias_of": "thr-900000000006-31"}]
-        answer = lambda at, ok: {"history": [{"at": at, "ok": ok, "expected": "threat"}]}
-        docs = {"thr-900000000006-31": answer("2026-12-01T10:00:05.000Z", True), "thr-900000000006-35": answer("2026-12-01T10:00:00.000Z", True)}
-        self.board.put("threats", records, docs)
-        ops, _ = self.run_check([item("t", "Threat quiz x10")])
-        self.assertTrue(ops["t"]["body"].startswith("link\n\n[Result · 12/1 partial · auto-checked]\n1 answered · right first try 1/1"))
+    def test_safety_copies_count_once(self):
+        records = [{"id": "saf-900000000006-31", "expected": "safe"},
+                   {"id": "saf-900000000006-35", "expected": "safe", "alias_of": "saf-900000000006-31"}]
+        answer = lambda at, ok: {"history": [{"at": at, "ok": ok, "expected": "safe", "answer": "safe"}]}
+        docs = {"saf-900000000006-31": answer("2026-12-01T10:00:05.000Z", True), "saf-900000000006-35": answer("2026-12-01T10:00:00.000Z", True)}
+        self.board.put("safety", records, docs)
+        ops, _ = self.run_check([item("s", "Safety check x10")])
+        self.assertTrue(ops["s"]["body"].startswith("link\n\n[Result · 12/1 partial · auto-checked]\n1 answered · right first try 1/1"))
 
 
 # The board's labels for the motifs these fixtures use; its attempts records carry them as motif_label.
@@ -851,15 +786,15 @@ class ScanCloseTest(BoardTestCase):
     def test_a_ticked_item_carries_the_line_and_the_old_name_still_settles(self):
         self.serve([(card_id, attempt) for card_id, attempt in self.day().items() if card_id in ("scn-t1", "scn-n2")])
         op, _ = self.check(item("f", "Forcing scan ×10", completed=True))
-        self.assertTrue(op["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n2 answered · right first try 2/2"))
+        self.assertTrue(op["body"].startswith("link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n2 answered · right first try 2/2"))
         self.assertTrue(op["completed"])
 
 
 class DrillCloseTest(BoardTestCase):
     ENDGAME_ONE = "right first try 1/1 (draw 1/1) · median 37 s/card"
-    LINES_ONE = "right first try 0/1 (best move 0/1) · median 4 s/card"
+    LINES_ONE = "right first try 0/1 (4 half-moves 0/1) · median 4 s/card"
     ENDGAME_FOUR = "4 answered · right first try 3/4 (win 1/2 · draw 2/2) · median 38 s/card"
-    LINES_FOUR = "4 answered · right first try 1/4 (hanging piece 1/2 · best move 0/2) · median 6 s/card"
+    LINES_FOUR = "4 answered · right first try 1/4 (4 half-moves 0/2 · 3 half-moves 1/2) · median 6 s/card"
 
     def setUp(self):
         super().setUp()
@@ -881,10 +816,10 @@ class DrillCloseTest(BoardTestCase):
                     moves = [{"uci": "e1e2", "san": "Ke2", "secs": 36 + n}]
                     attempt = {"at": at, "ok": n not in (2, 5, 8), "goal": kind, "moves": moves, "secs": 36 + n}
                 else:
-                    kind, expected = ("reply", "b1c3") if n % 2 else ("hanging", "d4")
+                    kind, expected = "reply", "b1c3"
                     ok = n not in (1, 3, 4)
-                    answer = expected if ok else ("b1a3" if kind == "reply" else "e5")
-                    attempt = {"at": at, "ok": ok, "kind": kind, "answer": answer, "expected": expected, "secs": 3.1 + n}
+                    attempt = {"at": at, "ok": ok, "kind": kind, "answer": expected if ok else "b1a3", "expected": expected,
+                               "secs": 3.1 + n, "plies": 4 if n % 2 else 3}
                 records.append({"id": card_id, "kind": kind, "expected": expected})
                 docs[card_id] = {"pid": card_id, "set": mode, "history": [attempt]}
             self.board.put(mode, records, docs, queue or {})
@@ -895,7 +830,7 @@ class DrillCloseTest(BoardTestCase):
         self.assertEqual(ops["e"], {"id": "e", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
                                     "10 answered · right first try 7/10 (win 3/5 · draw 4/5) · median 42 s/card"})
         self.assertEqual(ops["l"], {"id": "l", "completed": True, "body": "link\n\n[Result · 12/1 done · auto-checked]\n"
-                                    "10 answered · right first try 7/10 (hanging piece 4/5 · best move 3/5) · median 9 s/card"})
+                                    "10 answered · right first try 7/10 (4 half-moves 3/5 · 3 half-moves 4/5) · median 9 s/card"})
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 done)"])
         self.assertEqual(self.board.calls, ["endgame", "lines"])
 
@@ -941,13 +876,25 @@ class DrillCloseTest(BoardTestCase):
 
     def test_missing_side_and_time_leave_out_the_split_and_median(self):
         self.serve(1)
-        for mode, key in (("endgame", "goal"), ("lines", "kind")):
+        for mode, key in (("endgame", "goal"), ("lines", "plies")):
             attempt = self.board.doc(mode, f"{mode}-t1")["history"][0]
             del attempt[key]
             attempt["secs"] = None
         ops, _ = self.run_check(self.items, plan=self.plan)
         self.assertEqual(ops["e"]["body"], "link\n\n[Result · 12/1 partial · auto-checked]\n1 answered · right first try 1/1")
         self.assertEqual(ops["l"]["body"], "link\n\n[Result · 12/1 partial · auto-checked]\n1 answered · right first try 0/1")
+
+    def test_line_vision_lists_the_longest_lines_first(self):
+        self.serve(6)
+        lengths = [3, 7, 5, 4, 6, None]
+        for n, plies in enumerate(lengths, 1):
+            attempt = self.board.doc("lines", f"lines-t{n}")["history"][0]
+            attempt["plies"] = plies
+        # An answer from before the lengths counts in the total only.
+        del attempt["plies"]
+        ops, _ = self.run_check([self.items[1]], plan=self.plan)
+        self.assertEqual(ops["l"]["body"], "link\n\n[Result · 12/1 partial · auto-checked]\n6 answered · right first try 3/6 "
+                         "(7 half-moves 1/1 · 6 half-moves 1/1 · 5 half-moves 0/1 · 4 half-moves 0/1 · 3 half-moves 0/1) · median 7 s/card")
 
     def test_no_answers_leave_both_items_untouched(self):
         self.serve(0)
@@ -961,12 +908,12 @@ class DrillCloseTest(BoardTestCase):
                 self.serve(0, queue=queue)
                 ops, _ = self.run_check([dict(row, completed=True) for row in self.items], plan=self.plan)
                 for row in self.items:
-                    self.assertEqual(ops[row["id"]]["body"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n" + message)
+                    self.assertEqual(ops[row["id"]]["body"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n" + message)
 
     def test_hand_ticked_items_keep_the_score(self):
         self.serve(1)
         ops, report = self.run_check([dict(row, completed=True) for row in self.items], plan=self.plan)
-        header = "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n"
+        header = "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
         self.assertEqual(ops["e"]["body"], header + "1 answered · " + self.ENDGAME_ONE)
         self.assertEqual(ops["l"]["body"], header + "1 answered · " + self.LINES_ONE)
         self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 ticked)"])
@@ -981,15 +928,15 @@ class DrillCloseTest(BoardTestCase):
                                   "puzzles: 2026-12-01..2026-12-01 checked (2 untouched)"])
 
     def test_default_plan_checks_only_the_original_drills(self):
-        items = [item("t", "Threat quiz x10"), item("s", "Safety check x10"), item("d", "Mistake review"), item("f", "Forcing scan ×10")]
+        items = [item("s", "Safety check x10"), item("d", "Mistake review"), item("f", "Forcing scan ×10")]
         ops = {}
         with contextlib.redirect_stdout(io.StringIO()) as out:
             report = cd.check_puzzles(PLAN, {"closed_through": "2026-11-30"}, items + self.items, ops, TODAY, CONFIG)
-        self.assertEqual(self.board.calls, ["threats", "safety", "deck", "scan"])
-        self.assertEqual(out.getvalue(), "puzzles 12/1 Threat quiz x10 -> done\npuzzles 12/1 Safety check x10 -> untouched\n"
-                         "puzzles 12/1 Mistake review -> done\npuzzles 12/1 Forcing scan ×10 -> untouched\n")
-        self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 done, 2 untouched)"])
-        self.assertEqual(set(ops), {"t", "d"})
+        self.assertEqual(self.board.calls, ["safety", "deck", "scan"])
+        self.assertEqual(out.getvalue(), "puzzles 12/1 Safety check x10 -> done\npuzzles 12/1 Mistake review -> done\n"
+                         "puzzles 12/1 Forcing scan ×10 -> untouched\n")
+        self.assertEqual(report, ["puzzles: 2026-12-01..2026-12-01 checked (2 done, 1 untouched)"])
+        self.assertEqual(set(ops), {"s", "d"})
 
     def test_drill_items_are_not_carried(self):
         for row in self.items:
@@ -1040,37 +987,39 @@ class AttemptsCallTest(unittest.TestCase):
                     self.assertTrue(source.is_relative_to(stdlib), message)
                     self.assertFalse({"site-packages", "dist-packages"}.intersection(source.parts), message)
 
-    def test_endgame_and_lines_commands_pass_the_mode_to_the_board(self):
+    def test_endgame_and_lines_commands_pass_the_mode_and_the_day_start_to_the_board(self):
         self.use("ok")
-        for mode in ("endgame", "lines"):
-            with self.subTest(mode=mode), mock.patch.object(cd.subprocess, "run", wraps=subprocess.run) as run:
+        for mode, hour in [("endgame", 3), ("endgame", 5), ("lines", 3), ("lines", 5)]:
+            config = cd.settings(dict(PLAN, day_start_hour=hour))
+            with self.subTest(mode=mode, hour=hour), mock.patch.object(cd.subprocess, "run", wraps=subprocess.run) as run:
                 with self.assertRaisesRegex(ValueError, "^not on the board yet$"):
-                    cd.load_attempts(mode)
-                run.assert_called_once_with(cd.ATTEMPTS_COMMAND + (mode,), capture_output=True, text=True, timeout=cd.ATTEMPTS_TIMEOUT)
+                    cd.load_attempts(mode, config)
+                run.assert_called_once_with(cd.ATTEMPTS_COMMAND + (mode,), capture_output=True, text=True, timeout=cd.ATTEMPTS_TIMEOUT,
+                                            env=dict(os.environ, CHESS_DAY_START_HOUR=str(hour)))
 
     def test_the_board_answer_is_read_as_docs_and_records(self):
         self.use("ok")
         self.assertEqual(
-            cd.load_attempts("scan"), {"mode": "scan", "docs": {"scn-1": {"pid": "scn-1", "history": []}}, "records": {"scn-1": {"id": "scn-1"}}}
+            cd.load_attempts("scan", CONFIG), {"mode": "scan", "docs": {"scn-1": {"pid": "scn-1", "history": []}}, "records": {"scn-1": {"id": "scn-1"}}}
         )
 
     def test_a_quiz_the_board_lacks_reads_as_not_on_the_board_yet(self):
         self.use("ok")
         with self.assertRaisesRegex(ValueError, "^not on the board yet$"):
-            cd.load_attempts("deck")
+            cd.load_attempts("deck", CONFIG)
 
     def test_a_failing_call_reports_its_last_error_line(self):
         self.use("fail")
         with self.assertRaisesRegex(ValueError, "^RuntimeError: made-up failure$"):
-            cd.load_attempts("scan")
+            cd.load_attempts("scan", CONFIG)
 
     def test_output_that_is_not_json_or_answers_another_quiz_is_refused(self):
         self.use("garbage")
         with self.assertRaises(ValueError):
-            cd.load_attempts("scan")
+            cd.load_attempts("scan", CONFIG)
         self.use("other")
         with self.assertRaisesRegex(ValueError, "^the board answered for 'scan'$"):
-            cd.load_attempts("threats")
+            cd.load_attempts("safety", CONFIG)
 
     def test_a_slow_board_times_out_and_the_check_reports_it(self):
         self.use("slow", timeout=0.5)
@@ -1207,6 +1156,21 @@ class GameTest(unittest.TestCase):
 
 
 class TitleTest(unittest.TestCase):
+    def test_finish_instruction(self):
+        self.assertEqual(cd.FINISH, "When solved, tick this item.")
+
+    def test_ticked_by_hand_uses_the_training_day_even_for_a_later_round(self):
+        row = dict(item("early", "Chess King: Attack 10 tasks", TODAY, completed=True),
+                   completed_at="2026-12-01T17:59:59Z")
+        self.assertTrue(cd.ticked_by_hand(row, DAY, CONFIG))
+        self.assertFalse(cd.ticked_by_hand(row, TODAY, CONFIG))
+        for change in (dict(completed_at="2026-12-01T02:59:59"), dict(completed=False),
+                       dict(notes="link\n\n[Outcome · 12/1 done]"), dict(notes="[Paused · 12/1]"),
+                       dict(completed_at="")):
+            with self.subTest(change=change):
+                self.assertFalse(cd.ticked_by_hand(dict(row, **change), DAY, CONFIG))
+        self.assertTrue(cd.ticked_by_hand(dict(row, completed_at="2026-12-01T03:00:00"), DAY, CONFIG))
+
     def test_title_families_parse_in_primary_and_legacy_forms(self):
         self.assertEqual(cd.count_pool("Chess King: Attack 10 tasks (made-up 30~40)", CONFIG), "attack")
         self.assertEqual(cd.count_pool("Chess King: Offense 10 problems", CONFIG), "attack")
@@ -1256,9 +1220,9 @@ class TitleTest(unittest.TestCase):
         self.assertTrue(cd.has_result_block(item("x", "t", notes="a\n\n[Outcome · 12/1 auto-checked]"), CONFIG))
         self.assertFalse(cd.has_result_block(item("x", "t", notes="a\n\n[Solved ahead · 12/1] 1/3 solved"), CONFIG))
         ops = {}
-        done = item("d", "Chess King: Attack 10 tasks")
-        cd.finish_round(done, ops, [], None, None, True, CONFIG)
-        self.assertEqual(ops["d"]["body"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nnothing found in the records")
+        done = item("d", "Chess King: Attack 10 tasks", completed=True)
+        cd.finish_round(done, ops, [], None, None, 10, CONFIG)
+        self.assertEqual(ops["d"]["body"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick: 0 of 10 tasks found on the site.\nnothing found in the records")
 
     def test_needs_result_respects_completion_blocks_and_lookback(self):
         lookback = TODAY - datetime.timedelta(days=cd.LOOKBACK_DAYS)
@@ -1347,8 +1311,8 @@ class StreamTest(unittest.TestCase):
     def test_a_carried_placeholder_in_a_legacy_form_takes_the_slot_name(self):
         state = {"carry": {"ck": [{"name": "Chess King 10 problems ②", "body": "carried body"}]}}
         rows = add_days.build_day(PLAN, state, DAY, CONFIG)
-        self.assertIn(("2026-12-01", "Chess King 10 tasks ①", "carried body", "Chess King", 5), rows)
-        self.assertIn(("2026-12-01", "Chess King 10 tasks ②", "c", "Chess King", 6), rows)
+        self.assertIn(("2026-12-01", "Chess King 10 tasks ①", "carried body", "Chess King", 4), rows)
+        self.assertIn(("2026-12-01", "Chess King 10 tasks ②", "c", "Chess King", 5), rows)
 
 
 class LegacyNameTest(unittest.TestCase):
@@ -1372,6 +1336,7 @@ class LegacyNameTest(unittest.TestCase):
 
 
 NODE = shutil.which("node")
+POPEN = subprocess.Popen
 HARNESS = os.path.join(FIXTURES, "ck_browser.cjs")
 BROWSER = os.path.join(FIXTURES, "ck_browser.json")
 STUB = os.path.join(FIXTURES, "explain_stub.py")
@@ -1389,13 +1354,84 @@ def ect_counts(solved=0):
     return {f"26/{n}": solved if n == 3 else 0 for n in range(2, 71) if n not in (18, 30, 39, 50, 69)}
 
 
+def course_tree(course):
+    row = courses.courses()[course]
+    captions = {13: "Gain a queen", 20: "Bishop checkmates", 26: "Knight sacrifice"} if course == 8 else {}
+    # Preserve the chapter totals in the close log and the four difficulty bands in the defense readout.
+    if course == 8:
+        totals = []
+        for (_, lessons), total in zip(row["chapters"].values(), (150, 419, 58, 181, 117, 343)):
+            share, extra = divmod(total, len(lessons))
+            totals.extend(share + (i < extra) for i in range(len(lessons)))
+    elif course == 162:
+        totals = [80, 44, 83, 67]
+    else:
+        share, extra = divmod(row["tasks"], len(row["lessons"]))
+        totals = [share + (i < extra) for i in range(len(row["lessons"]))]
+    counts = dict(zip(row["lessons"], totals))
+    chapters = []
+    for chapter, (name, lessons) in row["chapters"].items():
+        node = dict(item=dict(id=chapter, caption=name), subItems=[])
+        chapters.append(node)
+        for index, lesson in enumerate(lessons):
+            if lesson == chapter:
+                leaf = node
+            else:
+                caption = captions.get(lesson, f"Volume {index + 1}")
+                leaf = dict(item=dict(id=lesson, caption=caption))
+                node["subItems"].append(leaf)
+            leaf["tasksCount"] = dict(total=counts[lesson], solved=0)
+    root = dict(item=dict(id=row.get("root", 0)), subItems=chapters)
+    if course == 162:
+        other = dict(item=dict(id=6, caption="Other chapter"), tasksCount=dict(total=1, solved=0))
+        return [dict(item=dict(id=0), subItems=[other]), root]
+    return [dict(item=dict(id=0), subItems=[root])]
+
+
+def btt_counts(solved=0):
+    return {f"99/{n}": solved if n == 3 else 0 for n in courses.courses()[99]["lessons"]}
+
+
+def ctb_leaves():
+    chapters = course_tree(8)[0]["subItems"][0]["subItems"]
+    return [leaf for chapter in chapters for leaf in chapter["subItems"] or [chapter]]
+
+
+def ctb_counts(*lessons):
+    return {f"8/{leaf['item']['id']}": lessons.count(leaf["item"]["id"]) for leaf in ctb_leaves()}
+
+
 def ck_result(new, themes=None):
-    return {"ok": True, "allAttack": ect_counts(), "at": "2026-12-01T18:12:00.000Z", "new": new, "ranges": [], "lessonStats": {}, "themes": themes or {},
+    return {"ok": True, "allAttack": ect_counts(), "btt": btt_counts(), "at": "2026-12-01T18:12:00.000Z", "new": new, "ranges": [], "lessonStats": {}, "themes": themes or {},
             "pool": {"new": {}, "lessons": 2}, "poolError": None}
 
 
+def ctb_result(solves, *before, **fields):
+    # Course 8 was asked for: the counts are the solves of the readout plus the lessons solved before it.
+    lessons = [solve["lesson"] for solve in solves if solve["course"] == 8]
+    totals = {f"8/{leaf['item']['id']}": leaf["tasksCount"]["total"] for leaf in ctb_leaves()}
+    return dict(ck_result(solves), ctb=ctb_counts(*lessons, *before), ctbError=None, ctbTotals=totals, **fields)
+
+
+def ctb_solves(lesson, n, first=1, progress=1):
+    chapter = next(c for c, (_, ids) in courses.COURSES[8]["chapters"].items() if lesson in ids)
+    return [dict(course=8, lesson=lesson, chapter=chapter, id=first + k, progress=progress, points=40, line=None) for k in range(n)]
+
+
+PRACTICE_COURSES = {
+    701: dict(kind="open", side="defense", turn=2, name="Quiet Shield", short="QS", key="shield",
+              chapters={57: ("Cover", (57,))}, tasks=6, root=1, skip=(59,)),
+    702: dict(kind="band", side="defense", turn=3, name="Build a Fort", short="BF", key="fort",
+              chapters={57: ("Cover", (57,))}, tasks=6, range=(20, 80), default=(30, 40), floor=30, warn=True),
+    703: dict(kind="chapters", side="defense", turn=4, name="King Safety", draws=(57,), key="safe",
+              chapters={57: ("Cover", (57,))}, tasks=6),
+    704: dict(kind="band", side="attack", turn=4, name="Sharp Spear", short="SS", key="spear",
+              chapters={57: ("Cover", (57,))}, tasks=6, range=(20, 80), default=(30, 40), floor=30),
+}
+
+
 def mate_result(solves, themes=None):
-    mate = {f"{course}/{lesson}": [0, 1] for course, lessons in cd.MATE_DEFENSE_LESSONS.items() for lesson in lessons}
+    mate = {key: [0, 1] for key in cd.mate_lesson_keys()}
     for solve in solves:
         if cd.is_mate_defense(solve):
             counts = mate[f"{solve['course']}/{solve['lesson']}"]
@@ -1404,24 +1440,173 @@ def mate_result(solves, themes=None):
     return dict(ck_result(solves, themes), mate=mate, mateError=None)
 
 
+class NodeRun:
+    # Stands in for subprocess.Popen: one node runs every script, each in a fresh worker thread (fixtures/node_pool.cjs).
+    # Starting node for each of the 300 runs took most of the time of these tests. The two talk over pipes: on macOS a
+    # blocked recv() on a unix socket sometimes sleeps through the end of the stream.
+    idle = None
+
+    def __init__(self, args):
+        # A run takes the node and gives it back at its end, so two runs at a time never share one.
+        self.node, NodeRun.idle = NodeRun.idle, None
+        if self.node is None:
+            # A killed node can leave half a character, hence errors="replace".
+            self.node = POPEN([args[0], os.path.join(FIXTURES, "node_pool.cjs")], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, encoding="utf-8", errors="replace")
+            atexit.register(lambda: (self.node.kill(), self.node.communicate()))
+        self.args, self.returncode, self.out, self.err = args, None, "", ""
+        self.stdin, self.stdout = self.node.stdin, self.lines()
+        self.tell("run " + json.dumps(args[1:]))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.wait()
+
+    def tell(self, line):
+        self.stdin.write(line + "\n")
+        self.stdin.flush()
+
+    def read(self):
+        line = self.node.stdout.readline()
+        if line.endswith("\n"):
+            message = json.loads(line)
+        else:
+            print("The shared node ended in the middle of a script (a time limit or a crash), see shared_node().", file=sys.__stderr__)
+            message = {"code": self.node.wait()}
+        self.out += message.get("stdout", "")
+        self.err += message.get("stderr", "")
+        if "code" in message:
+            self.returncode, NodeRun.idle = message["code"], self.node
+
+    def lines(self):
+        while self.returncode is None or self.out:
+            line, end, rest = self.out.partition("\n")
+            if end or self.returncode is not None:
+                self.out = rest
+                yield line + end
+            else:
+                self.read()
+
+    def poll(self):
+        return self.returncode
+
+    def wait(self, timeout=60):
+        if self.returncode is None:
+            late = []
+            timer = threading.Timer(timeout, lambda: (late.append(True), self.node.kill()))
+            timer.start()
+            try:
+                while self.returncode is None:
+                    self.read()
+            finally:
+                timer.cancel()
+            if late:
+                raise subprocess.TimeoutExpired(self.args, timeout)
+        return self.returncode
+
+    def communicate(self, input=None, timeout=None):
+        if self.wait(timeout or 60):
+            # A worker does not print its uncaught error, so a real process puts the failure into words.
+            with mock.patch.object(subprocess, "Popen", POPEN):
+                real = subprocess.run(self.args, capture_output=True, text=True, timeout=timeout)
+            assert real.returncode == self.returncode, "the script fails only in the shared node"
+            return real.stdout, real.stderr
+        return self.out, self.err
+
+    def kill(self):
+        if self.returncode is None:
+            if threading.current_thread() is threading.main_thread():
+                # Stop just this script unless Ctrl+C has already stopped Node.
+                with contextlib.suppress(BrokenPipeError):
+                    self.tell("kill")
+            else:
+                # The time limit expired.
+                self.node.kill()
+
+
+def shared_node():
+    # Inside this context node scripts run in the shared node. Every other command starts as usual.
+    # A worker can hang where a process would end, for example when a script gets input and never reads it. So once the
+    # shared node is dead, every later script gets a process of its own: a hang costs one time limit, not one per test.
+    def popen(args, **options):
+        shared = args[0] in (NODE, "node") and (NodeRun.idle is None or NodeRun.idle.poll() is None)
+        return NodeRun(args) if shared else POPEN(args, **options)
+
+    return mock.patch.object(subprocess, "Popen", popen)
+
+
+@unittest.skipUnless(NODE, "node is not installed")
+class NodeRunTest(unittest.TestCase):
+    def test_scripts_in_the_shared_node_look_like_processes_of_their_own(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "script.cjs")
+
+            def run(script):
+                Path(path).write_text(script)
+                done = subprocess.run([NODE, path], capture_output=True, text=True, timeout=60)
+                return done.returncode, done.stdout, done.stderr
+
+            failure = run("throw new Error('made up')")
+            with shared_node():
+                self.assertEqual(run("Date.now = () => 5; console.log(Date.now())"), (0, "5\n", ""))
+                pid = NodeRun.idle.pid
+                self.assertEqual(run("throw new Error('made up')"), failure)
+                self.assertEqual(run("console.log(Date.now() > 5)"), (0, "true\n", ""))
+                self.assertEqual((NodeRun.idle.pid, NodeRun.idle.poll()), (pid, None))
+                # Two at a time: each has a node of its own.
+                Path(path).write_text("setTimeout(() => console.log(process.argv[2]), process.argv[2])")
+                runs = [subprocess.Popen([NODE, path, delay], stdout=subprocess.PIPE, text=True) for delay in ("100", "1")]
+                self.assertEqual([each.communicate()[0] for each in runs], ["100\n", "1\n"])
+
+    def test_a_script_that_hangs_costs_one_time_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hangs, where = os.path.join(tmp, "hangs.cjs"), os.path.join(tmp, "where.cjs")
+            Path(hangs).write_text("while (true) {}")
+            Path(where).write_text("console.log(require('node:worker_threads').isMainThread)")
+            for limit in ("wait", "external timer"):
+                with self.subTest(limit), shared_node(), mock.patch.object(NodeRun, "idle", None), mock.patch.object(sys, "__stderr__", io.StringIO()) as hint:
+                    self.assertEqual(subprocess.run([NODE, where], capture_output=True, text=True).stdout, "false\n")
+                    run = subprocess.Popen([NODE, hangs], stdout=subprocess.PIPE, text=True)
+                    if limit == "wait":
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            run.wait(timeout=0.2)
+                    else:
+                        threading.Timer(0.2, run.kill).start()
+                        self.assertEqual(list(run.stdout), [])
+                    self.assertIn("The shared node ended", hint.getvalue())
+                    # From here on every script is a process of its own.
+                    self.assertEqual(subprocess.run([NODE, where], capture_output=True, text=True).stdout, "true\n")
+
+
 @unittest.skipUnless(NODE, "node is not installed")
 class SnippetTest(unittest.TestCase):
+    WITHOUT_MATE = {c: row for c, row in courses.COURSES.items() if row["kind"] != "mate"}
+
+    @live_courses
     def test_public_snippets_contain_no_player_state(self):
-        full = Path(__file__).with_name("ck_snippet.js")
-        misses = Path(__file__).with_name("ck_misses_snippet.js")
-        self.assertEqual(full.read_text(encoding="utf-8"), cd.render_snippet(True, {}, [], []))
-        self.assertIn("const MISSES = [];", misses.read_text(encoding="utf-8"))
-        for path in (full, misses):
-            done = subprocess.run([NODE, HARNESS, path, BROWSER], capture_output=True, text=True, timeout=60, check=True)
-            result = json.loads(done.stdout)
-            self.assertTrue(result["ok"])
-            if path == full:
-                self.assertTrue(result["full"])
-                self.assertIn("98/57", result["lessons"])
-            else:
-                self.assertEqual(result["misses"], [])
-                self.assertEqual(json.loads(done.stderr.splitlines()[0]), [])
-                self.assertIn("fetchTask calls: 0", done.stderr)
+        config = cd.settings(cd.load_json(EXAMPLE_PLAN, None))
+        requested = {row["course"] for side in ("attack", "defense") for row in courses.turns(side, config)}
+        full = Path(__file__).with_name("ck_snippet.js").read_text(encoding="utf-8")
+        self.assertEqual(full, cd.render_snippet(True, {}, [], [], requested=requested))
+        fixture = self.ctb_page(())
+        fixture["courses"]["162"] = course_tree(162)
+        fixture["courses"]["163"] = [dict(item=dict(id=n), tasksCount=dict(total=total, solved=int(n == 2)))
+                                     for n, (_, total) in courses.COURSES[163]["parts"].items()]
+        fixture["taskLists"]["163/2"] = [dict(id=980401, progress=1, isSolved=True)]
+        result, _ = self.run_page(fixture, snippet=full)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["full"])
+        for key in ("98/57", "163/2", "8/27", "162/2"):
+            self.assertIn(key, result["lessons"])
+        misses = Path(__file__).with_name("ck_misses_snippet.js").read_text(encoding="utf-8")
+        guard = "  if (!MISSES.length) return JSON.stringify({ ok: true, misses: [], failed: [], themes: {} });\n"
+        self.assertEqual(misses.replace(guard, ""), cd.render_snippet(False, {}, [], [], requested=cd.courses()))
+        result, calls = self.run_page({}, snippet=misses)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["misses"], [])
+        self.assertEqual((self.requests, calls), ([], 0))
 
     # Runs the real rendered snippet in Node against a fake tasks page (fixtures/ck_browser.cjs);
     # the courses, task ids and positions in fixtures/ck_browser.json are made up.
@@ -1430,7 +1615,8 @@ class SnippetTest(unittest.TestCase):
             path = os.path.join(tmp, "snippet.js")
             with open(path, "w", encoding="utf-8") as f:
                 f.write(cd.render_snippet(False, known, ranges, misses))
-            done = subprocess.run([NODE, HARNESS, path, BROWSER], capture_output=True, text=True, timeout=60)
+            with shared_node():
+                done = subprocess.run([NODE, HARNESS, path, BROWSER], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)
 
@@ -1483,7 +1669,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_failed_mate_task_list_keeps_the_other_courses(self):
         options = dict(ranges=[{"course": 98, "lesson": 57, "from": 1, "to": 3, "lines": True}], attack_chapters=[80, 90])
-        with mock.patch.dict(cd.MATE_DEFENSE_LESSONS, clear=True):
+        with mock.patch.dict(courses.COURSES, self.WITHOUT_MATE, clear=True):
             baseline, _ = self.run_page({}, **options)
         result, _ = self.run_page({"hang": ["104/3"]}, timeout_ms=100, **options)
         self.assertTrue(result["ok"], result)
@@ -1493,7 +1679,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_mate_course_page_error_keeps_other_courses_and_pools(self):
         options = dict(ranges=[{"course": 98, "lesson": 57, "from": 1, "to": 3}], attack_chapters=[80, 90])
-        with mock.patch.dict(cd.MATE_DEFENSE_LESSONS, clear=True):
+        with mock.patch.dict(courses.COURSES, self.WITHOUT_MATE, clear=True):
             baseline, _ = self.run_page({}, **options)
         result, _ = self.run_page({"pageErrors": {"104": "course 104 unavailable"}}, **options)
         self.assertTrue(result["ok"], result)
@@ -1503,7 +1689,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_slow_mate_course_pages_preserve_both_pool_budgets(self):
         changes = {"elapsed": {"page/42": 30000, "page/104": 25001}}
-        with mock.patch.dict(cd.MATE_DEFENSE_LESSONS, clear=True):
+        with mock.patch.dict(courses.COURSES, self.WITHOUT_MATE, clear=True):
             baseline, _ = self.run_page(changes, attack_chapters=[80, 90])
         result, _ = self.run_page(changes, attack_chapters=[80, 90])
         self.assertIsNone(result["mateError"])
@@ -1544,7 +1730,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_slow_mate_fetches_preserve_both_pool_budgets(self):
         changes = {"elapsed": {"42/85": 30000, "104/3": 25001}}
-        with mock.patch.dict(cd.MATE_DEFENSE_LESSONS, clear=True):
+        with mock.patch.dict(courses.COURSES, self.WITHOUT_MATE, clear=True):
             baseline, _ = self.run_page(changes, attack_chapters=[80, 90])
         result, _ = self.run_page(changes, attack_chapters=[80, 90])
         for key in ("pool", "poolError", "attackPool", "attackPoolError"):
@@ -1573,13 +1759,17 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual([entry[:3] for entry in result["failed"]], [[24, 95, 970299]])
         self.assertEqual(result["themes"], {"98/57": "Topic C › Level 3"})
 
-    def run_page(self, changes, known=None, ranges=(), misses=(), full=False, timeout_ms=None, attack_chapters=(), attack_cache=None):
+    def run_page(self, changes, known=None, ranges=(), misses=(), full=False, timeout_ms=None, attack_chapters=(),
+                 attack_cache=None, all_attack_cache=None, count_pools=True, ctb=False, snippet=None):
         # Runs the snippet against a copy of the fake page with some fixture keys changed; returns the
         # result and how many fetchTask calls the page's client received.
         with open(BROWSER, encoding="utf-8") as f:
             fixture = dict(json.load(f), **changes)
         fixture["courses"].setdefault("26", self.ect_tree())
-        snippet = cd.render_snippet(full, known or {}, list(ranges), list(misses), attack_chapters, attack_cache)
+        if snippet is None:
+            pool = {"attack": {"lessons": attack_cache}, "attack_all": {"lessons": all_attack_cache}}
+            snippet = cd.render_snippet(full, known or {}, list(ranges), list(misses), attack_chapters,
+                                        pool=pool, count_pools=count_pools, requested=[8] if ctb else [])
         if timeout_ms is not None:
             snippet = snippet.replace("const TIMEOUT_MS = 15000;", f"const TIMEOUT_MS = {timeout_ms};")
         with tempfile.TemporaryDirectory() as tmp:
@@ -1588,7 +1778,8 @@ class SnippetTest(unittest.TestCase):
                 f.write(snippet)
             with open(paths["page.json"], "w", encoding="utf-8") as f:
                 json.dump(fixture, f)
-            done = subprocess.run([NODE, HARNESS, paths["snippet.js"], paths["page.json"]], capture_output=True, text=True, timeout=60)
+            with shared_node():
+                done = subprocess.run([NODE, HARNESS, paths["snippet.js"], paths["page.json"]], capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         self.requests = json.loads(done.stderr.splitlines()[0])
         return json.loads(done.stdout), int(done.stderr.rsplit("fetchTask calls: ", 1)[1])
@@ -1607,27 +1798,458 @@ class SnippetTest(unittest.TestCase):
     def ect_page(self):
         fixture = json.loads(Path(BROWSER).read_text())
         fixture["courses"]["26"] = self.ect_tree(True)
+        fixture["courses"]["99"] = course_tree(99)
         fixture["taskLists"]["26/2"] = [dict(id=21, progress=1, totalPoints=42, isSolved=True)]
         fixture["taskLists"]["26/3"] = [dict(id=970302, progress=0.5, totalPoints=72, isSolved=True)]
         fixture["tasks"]["26/970302"] = fixture["tasks"]["98/970303"]
         return fixture
 
+    @staticmethod
+    def solve_last_tasks(fixture, course, solved, missed):
+        for chapter in fixture["courses"][course][0]["subItems"][0]["subItems"]:
+            for leaf in chapter["subItems"] or [chapter]:
+                lesson = leaf["item"]["id"]
+                if lesson not in solved:
+                    continue
+                leaf["tasksCount"]["solved"] = 1
+                tasks = [dict(id=lesson * 1000 + i, progress=0, totalPoints=60, isSolved=False)
+                         for i in range(leaf["tasksCount"]["total"])]
+                tasks[-1].update(id=9000 + lesson, isSolved=True, progress=0.5 if lesson == missed else 1,
+                                 totalPoints=90 if lesson == 20 else 60)
+                fixture["taskLists"][f"{course}/{lesson}"] = tasks
+        fixture["tasks"][f"{course}/{9000 + missed}"] = fixture["tasks"]["98/970302"]
+
+    def btt_page(self, solved=(3, 15, 20, 29, 34)):
+        fixture = self.ect_page()
+        self.solve_last_tasks(fixture, "99", solved, 34)
+        return fixture
+
+    def ctb_page(self, solved=(5, 13, 14, 20, 26, 27)):
+        fixture = self.btt_page(())
+        fixture["courses"]["8"] = course_tree(8)
+        self.solve_last_tasks(fixture, "8", solved, 27)
+        return fixture
+
+    @live_courses
+    def test_only_the_protecting_chapter_is_read_under_two_zero_roots(self):
+        fixture = self.ect_page()
+        tree = course_tree(162)
+        fixture["courses"]["162"] = tree
+        for leaf in tree[1]["subItems"][0]["subItems"]:
+            lesson = leaf["item"]["id"]
+            total = leaf["tasksCount"]["total"]
+            fixture["taskLists"][f"162/{lesson}"] = [
+                dict(id=lesson * 1000 + n, totalPoints=(lesson - 1) * 10, isSolved=False) for n in range(total)]
+        snippet = cd.render_snippet(False, {}, [], [], requested=[162])
+        result, _ = self.run_page(fixture, snippet=snippet)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["protect"], {f"162/{lesson}": 0 for lesson in (2, 3, 4, 5)})
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("162/")],
+                         ["162/2", "162/3", "162/4", "162/5"])
+        self.assertEqual(cd.pool_record(result, ZONE)["defense_protect"]["new"], {"10": 80, "20": 44, "30": 83, "40": 67})
+
+    def test_theme_scan_uses_the_current_pool_name(self):
+        with mock.patch.dict(courses.COURSES[24], side="defense"):
+            result, _ = self.run_page({}, attack_chapters=[90])
+            self.assertNotIn("attackPool", result)
+            self.assertIsNone(result["defensePoolError"])
+            record = cd.pool_record(result, ZONE)
+            self.assertEqual(record["defense"]["lessons"], result["defensePool"]["lessons"])
+            self.assertTrue(cd.attack_pool_lines(record, result, {}))
+        self.assertNotIn("defensePool", cd.render_snippet(False, {}, [], []))
+
+    def test_ctb_is_requested_only_when_asked(self):
+        fixture = self.ctb_page()
+        for options in ({}, {"count_pools": False}, {"full": True}, {"misses": [[98, 57, 970302]]}):
+            with self.subTest(options=options):
+                result, _ = self.run_page(fixture, **options)
+                self.assertTrue(result["ok"], result)
+                self.assertFalse(any(r[0] == "page" and r[1] == 8 or r[0] == "task" and r[1].startswith("8/")
+                                     for r in self.requests))
+                self.assertEqual([key for key in result if key.startswith("ctb")], [])
+        result, _ = self.run_page(fixture, count_pools=False, ctb=True)
+        self.assertEqual([r[1] for r in self.requests if r[0] == "page"], [24, 98, 42, 104, 9, 26, 99, 8])
+        self.assertEqual((result["ctb"], result["ctbError"]), (ctb_counts(5, 13, 14, 20, 26, 27), None))
+
+    def test_ctb_chapters_below_the_course_node_points_totals_and_known(self):
+        fixture = self.ctb_page()
+        known = dict.fromkeys(ctb_counts(), []) | {"8/5": [9005]}
+        result, _ = self.run_page(fixture, known=known, count_pools=False, ctb=True)
+        self.assertIsNone(result["ctbError"])
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("8/")],
+                         ["8/13", "8/14", "8/20", "8/26", "8/27", "8/9027"])
+        solves = [s for s in result["new"] if s["course"] == 8]
+        self.assertEqual([(s["lesson"], s["chapter"], s["id"], s["progress"], s["points"]) for s in solves],
+                         [(13, 9, 9013, 1, 60), (14, 14, 9014, 1, 60), (20, 15, 9020, 1, 90), (26, 22, 9026, 1, 60),
+                          (27, 27, 9027, 0.5, 60)])
+        self.assertEqual((solves[-1]["line"], solves[-1]["task"]["line"]), (["Rd8#"], ["Rd8#"]))
+        self.assertEqual({key: theme for key, theme in result["themes"].items() if key.startswith("8/")},
+                         {"8/13": "Winning material › Gain a queen", "8/14": "Draw", "8/20": "Mate in 2 › Bishop checkmates",
+                          "8/26": "Sacrifice material › Knight sacrifice", "8/27": "How to proceed?"})
+        totals = result["ctbTotals"]
+        self.assertEqual((totals.keys(), sum(totals.values()), totals["8/27"]), (ctb_counts().keys(), 1268, 343))
+
+    def test_ctb_first_read_takes_no_task_records(self):
+        fixture = self.ctb_page()
+        fixture["taskLists"]["8/20"][-1]["progress"] = 0.8
+        fixture["tasks"]["8/9020"] = fixture["tasks"]["8/9027"]
+        for known, records in (({"98/57": [970301]}, False), ({"98/57": [970301], "8/3": []}, True)):
+            with self.subTest(known=known):
+                result, _ = self.run_page(fixture, known=known, count_pools=False, ctb=True)
+                self.assertEqual([["task", f"8/{n}"] in self.requests for n in (9020, 9027)], [records] * 2)
+                missed = next(s for s in result["new"] if s["id"] == 9027)
+                self.assertEqual(("task" in missed, missed["line"]), (records, ["Rd8#"] if records else None))
+        # The other courses keep their records on their first read.
+        self.assertTrue(all("task" in s for s in result["new"] if s["progress"] < 0.7))
+
+    def test_ctb_strict_tree(self):
+        for case in ("other root", "missing chapter", "extra chapter", "leaf root", "extra leaf", "duplicate", "zero", "missing solved"):
+            with self.subTest(case=case):
+                fixture = self.ctb_page()
+                root = fixture["courses"]["8"][0]["subItems"][0]
+                chapters = root["subItems"]
+                leaf = chapters[0]["subItems"][0]
+                if case == "other root":
+                    root["item"]["id"] = 28
+                elif case == "missing chapter":
+                    chapters.pop()
+                elif case == "extra chapter":
+                    chapters.append(dict(chapters[0], item={"id": 28}, subItems=[chapters[0]["subItems"].pop()]))
+                elif case == "leaf root":
+                    fixture["courses"]["8"][0]["subItems"].append({"item": {"id": 1}, "tasksCount": {"solved": 0, "total": 1}})
+                elif case == "extra leaf":
+                    chapters[0]["subItems"].append({"item": {"id": 9}, "tasksCount": {"solved": 0, "total": 1}})
+                elif case == "duplicate":
+                    leaf["item"]["id"] = 4
+                elif case == "zero":
+                    leaf["tasksCount"].update(solved=0, total=0)
+                else:
+                    del leaf["tasksCount"]["solved"]
+                result, _ = self.run_page(fixture, count_pools=False, ctb=True)
+                self.assertEqual((result["ctb"], result["ctbError"], result["ctbTotals"]),
+                                 (None, "incomplete course 8 lesson tree", None))
+                self.assertFalse(any(r[0] == "task" and r[1].startswith("8/") for r in self.requests))
+
+    def test_ctb_failure_discards_only_its_own_solves_and_themes(self):
+        normal, _ = self.run_page(self.ctb_page(), known=dict.fromkeys(ctb_counts(), []))
+        for case, reason in (("short", "incomplete task list: 8/27"), ("missing", "task list missing: 8/27"),
+                             ("cross-lesson", "duplicate course 8 task: 9005"), ("record", "task line missing: 8/9027"),
+                             ("access", "signed out on course 8"), ("offline", "offline")):
+            with self.subTest(case=case):
+                fixture = self.ctb_page()
+                tasks = fixture["taskLists"]["8/27"]
+                if case == "short":
+                    tasks.pop(0)
+                elif case == "missing":
+                    fixture["missingTaskList"] = "8/27"
+                elif case == "cross-lesson":
+                    tasks[-1].update(id=9005, progress=1)
+                elif case == "record":
+                    fixture["tasks"]["8/9027"] = {"content": "<practice/>"}
+                elif case == "access":
+                    fixture["courseAccess"] = {"8": False}
+                else:
+                    fixture["pageErrors"] = {"8": "offline"}
+                result, _ = self.run_page(fixture, known=dict.fromkeys(ctb_counts(), []), ctb=True)
+                self.assertEqual((result["ok"], result["ctb"], result["ctbError"]), (True, None, reason))
+                for field in normal.keys() - {"at"}:
+                    self.assertEqual(result[field], normal[field], field)
+
+    def test_ctb_shares_ids_with_other_courses_and_stops_with_the_snippet(self):
+        fixture = self.ctb_page((5,))
+        fixture["taskLists"]["8/5"][-1]["id"] = 21
+        result, _ = self.run_page(fixture, count_pools=False, ctb=True)
+        self.assertIsNone(result["ctbError"])
+        self.assertCountEqual([s["course"] for s in result["new"] if s["id"] == 21], [26, 8])
+        both = self.ctb_page((5,))
+        self.solve_last_tasks(both, "99", (5,), 5)
+        result, _ = self.run_page(both, count_pools=False, ctb=True)
+        self.assertEqual((result["bttError"], result["ctbError"]), (None, None))
+        self.assertEqual([s["course"] for s in result["new"] if s["id"] == 9005], [99, 8])
+        for times, skipped in (({"page/42": 100000}, ["page", 8, True]), ({"page/8": 25000}, ["task", "8/5"]),
+                               ({"page/42": 98000, "page/99": 1000, "page/8": 1000}, ["task", "8/5"])):
+            with self.subTest(times=times):
+                result, _ = self.run_page(dict(fixture, elapsed=times), ctb=True)
+                self.assertIn("budget", result["ctbError"])
+                self.assertIsNone(result["ctb"])
+                self.assertFalse(any(s["course"] == 8 for s in result["new"]))
+                self.assertNotIn(skipped, self.requests)
+
+    def test_ctb_full_and_miss_batches(self):
+        fixture = self.ctb_page()
+        full, _ = self.run_page(fixture, full=True, ctb=True)
+        self.assertEqual((full["ctbError"], sum(full["ctbTotals"].values())), (None, 1268))
+        self.assertEqual(cd.course_lessons(full["lessons"], 8).keys(), ctb_counts().keys())
+        self.assertEqual((full["lessons"]["8/27"], full["lessons"]["8/3"]), ({"9027": 0.5}, {}))
+        full, _ = self.run_page(dict(fixture, pageErrors={"8": "offline"}), full=True, ctb=True)
+        self.assertEqual((full["ctbError"], full["bttError"], cd.course_lessons(full["lessons"], 8)), ("offline", None, {}))
+        misses = [[8, 27, 9027], [98, 57, 970302]]
+        result, _ = self.run_page(fixture, misses=misses, ctb=True)
+        self.assertEqual([m["course"] for m in result["misses"]], [8, 98])
+        self.assertEqual(result["themes"]["8/27"], "How to proceed?")
+        self.run_page(fixture, misses=misses[1:], ctb=True)
+        self.assertNotIn(["page", 8, True], self.requests)
+
+    def test_btt_wrapped_tree_single_chapters_short_last_volume_and_known(self):
+        fixture = self.btt_page()
+        counts = btt_counts()
+        counts.update({key: 1 for key in ("99/3", "99/15", "99/20", "99/29", "99/34")})
+        chapters = fixture["courses"]["99"][0]["subItems"][0]["subItems"]
+        self.assertEqual(sum(leaf["tasksCount"]["total"] for c in chapters for leaf in c["subItems"] or [c]), 2399)
+        chapters[0]["subItems"][0]["tasksCount"]["total"] = 1
+        result, _ = self.run_page(fixture, known={"99/3": [9003]}, count_pools=False)
+        self.assertEqual((result["bttError"], result["btt"]), (None, counts))
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("99/")],
+                         ["99/15", "99/20", "99/29", "99/34", "99/9034"])
+        self.assertEqual([(s["lesson"], s["chapter"], s["id"], s["progress"], s["points"])
+                          for s in result["new"] if s["course"] == 99],
+                         [(15, 15, 9015, 1, 60), (20, 16, 9020, 1, 90), (29, 29, 9029, 1, 60), (34, 32, 9034, 0.5, 60)])
+        self.assertEqual(result["new"][-1]["task"]["line"], ["Rd8#"])
+        self.assertEqual(result["themes"]["99/15"], "Clearing ranks")
+        self.assertEqual(result["themes"]["99/20"], "Decoying to Queen forks › Volume 4")
+        self.assertEqual(result["themes"]["99/34"], "Opening the h-file › Volume 2")
+        self.assertFalse({"allAttackPool", "allAttackPoolError"} & result.keys())
+
+    def test_btt_strict_tree(self):
+        for case in ("missing chapter", "extra chapter", "extra leaf", "duplicate", "low", "high", "zero", "negative",
+                     "missing solved", "negative solved", "fractional", "fractional id", "too many"):
+            with self.subTest(case=case):
+                fixture = self.btt_page()
+                chapters = fixture["courses"]["99"][0]["subItems"][0]["subItems"]
+                leaf = chapters[0]["subItems"][0]
+                if case == "missing chapter":
+                    chapters[0]["item"]["id"] = 7
+                elif case == "extra chapter":
+                    chapters.append(chapters[0]["subItems"].pop())
+                elif case == "fractional id":
+                    leaf["item"]["id"] = 3.5
+                elif case == "missing solved":
+                    del leaf["tasksCount"]["solved"]
+                elif case == "negative solved":
+                    leaf["tasksCount"]["solved"] = -1
+                elif case == "fractional":
+                    leaf["tasksCount"].update(solved=0, total=0.5)
+                elif case == "extra leaf":
+                    chapters.append({"item": {"id": 7}, "tasksCount": {"solved": 0, "total": 1}})
+                elif case in ("duplicate", "low", "high"):
+                    leaf["item"]["id"] = {"duplicate": 4, "low": 2, "high": 35}[case]
+                else:
+                    leaf["tasksCount"].update(solved=0, total={"zero": 0, "negative": -1, "too many": 1}[case])
+                    if case == "too many":
+                        leaf["tasksCount"]["solved"] = 2
+                result, _ = self.run_page(fixture, count_pools=False)
+                self.assertEqual((result["btt"], result["bttError"]), (None, "incomplete course 99 lesson tree"))
+                self.assertFalse(any(r[0] == "task" and r[1].startswith("99/") for r in self.requests))
+
+    def test_btt_extra_leaf_outside_chapters(self):
+        fixture = self.btt_page(())
+        chapters = fixture["courses"]["99"][0]["subItems"][0]["subItems"]
+        leaf = {"item": {"id": 36}, "tasksCount": {"solved": 0, "total": 1}}
+        chapters.append({"item": {"id": 35}, "subItems": [leaf]})
+        result, _ = self.run_page(fixture, count_pools=False)
+        self.assertEqual((result["btt"], result["bttError"]), (None, "incomplete course 99 lesson tree"))
+        self.assertIsNone(result["allAttackError"])
+
+    def test_btt_failure_discards_staged_solves_and_themes_only(self):
+        normal, _ = self.run_page(self.btt_page(()), count_pools=False)
+        for case in ("duplicate", "cross-lesson", "short", "missing", "progress", "id", "fractional", "nan",
+                     "solved", "record", "access", "offline"):
+            with self.subTest(case=case):
+                fixture = self.btt_page()
+                tasks = fixture["taskLists"]["99/34"]
+                if case == "duplicate":
+                    tasks[0]["id"] = tasks[-1]["id"]
+                elif case == "cross-lesson":
+                    tasks[-1]["id"] = 9003
+                    tasks[-1]["progress"] = 1
+                elif case == "fractional":
+                    tasks[-1].update(id=0.5, progress=1)
+                elif case == "nan":
+                    tasks[-1]["progress"] = "bad"
+                elif case == "short":
+                    tasks.pop(0)
+                elif case == "missing":
+                    fixture["missingTaskList"] = "99/34"
+                elif case in ("progress", "id"):
+                    tasks[-1][case] = None
+                elif case == "solved":
+                    tasks[-1]["isSolved"] = False
+                elif case == "record":
+                    fixture["tasks"]["99/9034"] = {"content": "<practice/>"}
+                elif case == "access":
+                    fixture["courseAccess"] = {"99": False}
+                else:
+                    fixture["pageErrors"] = {"99": "offline"}
+                result, _ = self.run_page(fixture, count_pools=False)
+                self.assertTrue(result["ok"] and result["bttError"])
+                if case in ("duplicate", "short", "progress", "id", "fractional", "nan", "solved"):
+                    self.assertEqual(result["bttError"], "incomplete task list: 99/34")
+                self.assertIsNone(result["btt"])
+                for field in ("new", "themes", "mate", "allAttack"):
+                    self.assertEqual(result[field], normal[field])
+
+    def test_btt_duplicate_solved_ids_are_checked_only_within_course_99(self):
+        with self.subTest(case="across courses"):
+            fixture = self.btt_page((3,))
+            fixture["taskLists"]["99/3"][-1]["id"] = 21
+            result, _ = self.run_page(fixture, count_pools=False)
+            self.assertIsNone(result["allAttackError"])
+            self.assertIsNone(result["bttError"])
+            self.assertCountEqual([s["course"] for s in result["new"] if s["id"] == 21], [26, 99])
+        with self.subTest(case="across course 26 lessons"):
+            fixture = self.ect_page()
+            fixture["taskLists"]["26/2"][0]["id"] = 970302
+            result, _ = self.run_page(fixture, count_pools=False)
+            self.assertIsNone(result["allAttackError"])
+
+    def test_btt_full_and_miss_batches_are_independent(self):
+        fixture = self.btt_page()
+        full, _ = self.run_page(dict(fixture, pageErrors={"26": "offline"}), full=True)
+        self.assertEqual((full["bttError"], full["allAttackError"]), (None, "offline"))
+        self.assertEqual(set(cd.course_lessons(full["lessons"], 99)), set(btt_counts()))
+        self.assertEqual(full["lessons"]["99/34"], {"9034": 0.5})
+        self.assertEqual(full["lessons"]["99/4"], {})
+        full, _ = self.run_page(dict(fixture, missingTaskList="99/34"), full=True)
+        self.assertEqual(full["bttError"], "task list missing: 99/34")
+        self.assertFalse(cd.course_lessons(full["lessons"], 99))
+        self.assertEqual(len(cd.course_lessons(full["lessons"], 26)), 64)
+        misses = [[99, 34, 9034], [26, 3, 970302]]
+        result, _ = self.run_page(fixture, misses=misses)
+        self.assertEqual([m["course"] for m in result["misses"]], [99, 26])
+        self.assertLess(self.requests.index(["page", 26, True]), self.requests.index(["page", 99, True]))
+        self.assertEqual(result["themes"]["99/34"], "Opening the h-file › Volume 2")
+        result, _ = self.run_page(fixture, misses=misses + [[99, 2, 1], [99, 3, 9003]])
+        self.assertEqual([m["course"] for m in result["misses"]], [26])
+        self.assertEqual(set(result["themes"]), {"26/3"})
+        self.assertCountEqual([row[:3] for row in result["failed"]], [misses[0], [99, 2, 1], [99, 3, 9003]])
+        self.assertNotIn(["task", "99/9003"], self.requests)
+
+    def test_btt_deadlines_cover_page_list_record_and_snippet_elapsed(self):
+        fixture = self.btt_page((3, 34))
+        elapsed = {"page/26": 24000, "page/99": 12000, "99/3": 8000, "99/34": 3000, "99/9034": 1999}
+        result, _ = self.run_page(dict(fixture, elapsed=elapsed), count_pools=False)
+        self.assertIsNone(result["bttError"])
+        self.assertEqual(self.requests[-8:], [["abort", 15000], ["page", 99, True], ["timer", 13000], ["task", "99/3"],
+                                             ["timer", 5000], ["task", "99/34"], ["timer", 2000], ["task", "99/9034"]])
+        for times, skipped in ((dict(elapsed, **{"99/9034": 2000}), None),
+                               ({"page/99": 25000}, ["task", "99/3"]),
+                               ({"99/3": 25000}, ["task", "99/34"]),
+                               ({"page/42": 100000}, ["page", 99, True]),
+                               ({"page/42": 97000, "page/99": 3000}, ["task", "99/3"])):
+            with self.subTest(times=times):
+                result, _ = self.run_page(dict(fixture, elapsed=times))
+                self.assertIsNone(result["allAttackError"])
+                self.assertIn("budget", result["bttError"])
+                self.assertIsNone(result["btt"])
+                self.assertFalse(any(s["course"] == 99 for s in result["new"]))
+                self.assertNotIn(skipped, self.requests)
+        self.assertEqual(self.requests[-2:], [["abort", 3000], ["page", 99, True]])
+        self.assertIsNone(result["allAttackPoolError"])
+        self.assertEqual(cd.pool_record(result, ZONE)["attack_all"]["unscanned"], 62)
+        warm = {key[3:]: {"solved": 0, "total": 1, "new": {}} for key in ect_counts()}
+        result, _ = self.run_page(dict(fixture, elapsed={"page/42": 100000}), all_attack_cache=warm)
+        self.assertIsNone(result["allAttackPoolError"])
+        self.assertEqual(cd.pool_record(result, ZONE)["attack_all"]["unscanned"], 0)
+
+    def inventory_page(self):
+        fixture = self.btt_page(())
+        for key in ect_counts():
+            fixture["taskLists"].setdefault(key, [dict(id=100 + int(key[3:]), progress=0, totalPoints=29, isSolved=False)])
+        fixture["courses"]["26"][0]["subItems"][1]["tasksCount"]["total"] = 5
+        fixture["taskLists"]["26/3"].extend(dict(id=n, progress=0, totalPoints=p, isSolved=False)
+                                            for n, p in enumerate([30, 39, 160, "bad"]))
+        return fixture
+
+    def test_inventory_cold_partial_then_warm_only_refetches_missing_and_changed(self):
+        fixture = self.inventory_page()
+        elapsed = {"page/26": 20000, "page/99": 24000, "26/4": 14000, "26/5": 10000, "26/6": 1000}
+        result, _ = self.run_page(dict(fixture, elapsed=elapsed))
+        self.assertIsNone(result["allAttackPoolError"])
+        self.assertEqual(self.requests[-8:], [["abort", 15000], ["page", 99, True], ["timer", 15000], ["task", "26/4"],
+                                             ["timer", 11000], ["task", "26/5"], ["timer", 1000], ["task", "26/6"]])
+        lessons = result["allAttackPool"]["lessons"]
+        self.assertEqual(len(lessons), 64)
+        self.assertEqual(lessons["2"]["new"], {})
+        self.assertEqual(lessons["3"], {"chapter": 1, "solved": 1, "total": 5, "new": {"30": 2, "160": 1}})
+        self.assertEqual(lessons["5"]["new"], {"20": 1})
+        self.assertIsNone(lessons["6"]["new"])
+        self.assertEqual(self.requests.count(["task", "26/3"]), 1)
+        pool = cd.pool_record(result, ZONE)["attack_all"]
+        self.assertEqual((pool["new"], pool["unscanned"]), (None, 60))
+        known = {"26/2": [21], "26/3": [970302]}
+        result, _ = self.run_page(fixture, known=known, all_attack_cache=lessons)
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("26/")],
+                         [key for key in ect_counts() if int(key[3:]) >= 6])
+        pool = cd.pool_record(result, ZONE)["attack_all"]
+        self.assertEqual((pool["unscanned"], pool["new"]), (0, {"20": 62, "30": 2, "160": 1}))
+        warm = pool["lessons"]
+        result, _ = self.run_page(fixture, known=known, all_attack_cache=warm)
+        self.assertEqual(result["allAttackPool"]["lessons"], warm)
+        self.assertFalse(any(r[0] == "task" and r[1].startswith("26/") for r in self.requests))
+        warm["3"].update(solved=0, new={"40": 5})
+        warm["5"].update(total=2, new={"50": 2})
+        warm["2"]["new"] = {"90": 5}
+        result, _ = self.run_page(fixture, known=known, all_attack_cache=warm)
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("26/")], ["26/3", "26/5"])
+        self.assertEqual(cd.pool_record(result, ZONE)["attack_all"]["new"], pool["new"])
+        warm["3"].update(solved=1)
+        result, _ = self.run_page(fixture, all_attack_cache=warm)
+        self.assertEqual(result["allAttackPool"]["lessons"]["3"]["new"], {"30": 2, "160": 1})
+        self.assertEqual(self.requests.count(["task", "26/3"]), 1)
+
+    def test_inventory_rejects_malformed_cache_and_skips_missing_points(self):
+        fixture = self.inventory_page()
+        cache = {key[3:]: {"solved": 0, "total": 1, "new": {}} for key in ect_counts()}
+        for i, invalid in enumerate(([], "bad", {"40": -1}, {"20": 1.5}, {"21": 1}, {"?": 1}), 4):
+            cache[str(i)]["new"] = invalid
+        cache["10"]["new"] = {"20": 0}
+        fixture["taskLists"]["26/4"][0]["totalPoints"] = None
+        result, _ = self.run_page(fixture, all_attack_cache=cache)
+        self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("26/")],
+                         ["26/2", "26/3", "26/970302"] + [f"26/{i}" for i in range(4, 10)])
+        self.assertEqual(result["allAttackPool"]["lessons"]["4"]["new"], {})
+        self.assertEqual(cd.pool_record(result, ZONE)["attack_all"]["new"], {"20": 5, "30": 2, "160": 1})
+
+    def test_inventory_stops_at_100_seconds_or_bad_list_without_losing_progress(self):
+        fixture = self.inventory_page()
+        bad = dict(fixture["taskLists"], **{"26/5": []})
+        for changes, reason in (({"elapsed": {"page/42": 96000, "26/4": 3950, "26/5": 50}}, None),
+                                ({"missingTaskList": "26/5"}, "task list missing: 26/5"),
+                                ({"taskLists": bad}, "incomplete task list: 26/5"),
+                                ({"hang": ["26/5"]}, "fetchTask timeout 26/5/-1")):
+            with self.subTest(reason=reason):
+                result, _ = self.run_page(dict(fixture, **changes), timeout_ms=100)
+                self.assertEqual(result["allAttackPoolError"], reason)
+                self.assertIsNone(result["allAttackError"])
+                self.assertIsNone(result["bttError"])
+                self.assertNotIn(["task", "26/6"], self.requests)
+                pool = cd.pool_record(result, ZONE)
+                if reason is None:
+                    self.assertEqual(self.requests[-2:], [["timer", 50], ["task", "26/5"]])
+                    self.assertEqual(cd.pool_line(pool, result, course=26),
+                                     "ck-pool: ECT 2 New 20s 1 · 30s 2 · 160s 1 (3/64 lessons scanned)")
+                inventory = pool["attack_all"]
+                self.assertEqual(inventory["lessons"]["4"]["new"], {"20": 1})
+                self.assertEqual((inventory["unscanned"], inventory["new"]), (61, None))
+                self.assertIsNone(inventory["lessons"]["5"]["new"])
+                self.assertEqual(inventory["error"], result["allAttackPoolError"])
+
     def test_course_26_normal_full_misses_and_no_pool_scan(self):
         fixture = self.ect_page()
         fixture["courses"]["26"].append({"item": {"id": 99}, "tasksCount": {"total": 1, "solved": 1}})
-        result, _ = self.run_page(fixture)
+        result, _ = self.run_page(fixture, count_pools=False)
         self.assertIsNone(result["allAttackError"])
         self.assertEqual(result["allAttack"], dict(ect_counts(1), **{"26/2": 1}))
-        self.assertEqual([r[1] for r in self.requests if r[0] == "page"], [24, 98, 42, 104, 9, 26])
+        self.assertEqual([r[1] for r in self.requests if r[0] == "page"], [24, 98, 42, 104, 9, 26, 99])
         self.assertEqual([r[1] for r in self.requests if r[0] == "task" and r[1].startswith("26/")], ["26/2", "26/3", "26/970302"])
         a, b = [s for s in result["new"] if s["course"] == 26]
         self.assertEqual((a["id"], b["id"], b["points"], b["task"]["line"][0]), (21, 970302, 72, "Qxh7+"))
         self.assertEqual(result["themes"]["26/3"], "Group 1 › Lesson 3")
-        result, _ = self.run_page(fixture, known={"26/3": [970302], "26/2": [21]})
+        result, _ = self.run_page(fixture, known={"26/3": [970302], "26/2": [21]}, count_pools=False)
         self.assertFalse(any(r[0] == "task" and r[1].startswith("26/") for r in self.requests))
         full, _ = self.run_page(fixture, full=True)
         self.assertEqual(full["lessons"]["26/3"], {"970302": 0.5})
-        self.assertEqual(len(cd.all_attack_lessons(full["lessons"])), 64)
+        self.assertEqual(len(cd.course_lessons(full["lessons"], 26)), 64)
         result, calls = self.run_page(fixture, misses=[[26, 3, 970302]])
         self.assertEqual((calls, result["misses"][0]["task"], result["themes"]), (1, b["task"], {"26/3": "Group 1 › Lesson 3"}))
 
@@ -1664,11 +2286,11 @@ class SnippetTest(unittest.TestCase):
         result, _ = self.run_page(dict(fixture, elapsed=elapsed), full=True)
         self.assertTrue(result["ok"] and result["full"], result)
         self.assertIsNone(result["allAttackError"])
-        self.assertEqual({k: v for k, v in result["lessons"].items() if not k.startswith("26/")}, expected)
-        self.assertEqual(cd.all_attack_lessons(result["lessons"]), {
+        self.assertEqual({k: v for k, v in result["lessons"].items() if not k.startswith(("26/", "99/"))}, expected)
+        self.assertEqual(cd.course_lessons(result["lessons"], 26), {
             **dict.fromkeys(ect_counts(), {}), "26/2": {"21": 1}, "26/3": {"970302": 0.5},
         })
-        self.assertEqual(self.requests[-6:], [["abort", 15000], ["page", 26, True], ["timer", 13000], ["task", "26/2"],
+        self.assertEqual(self.requests[-8:-2], [["abort", 15000], ["page", 26, True], ["timer", 13000], ["task", "26/2"],
                                              ["timer", 5000], ["task", "26/3"]])
         elapsed["26/3"] = 5001
         for changes, reason in (({"elapsed": elapsed}, "budget"),
@@ -1678,7 +2300,7 @@ class SnippetTest(unittest.TestCase):
             with self.subTest(reason=reason):
                 result, _ = self.run_page(dict(fixture, **changes), full=True)
                 self.assertTrue(result["ok"] and result["full"], result)
-                self.assertEqual(result["lessons"], expected)
+                self.assertEqual(result["lessons"], {**expected, **dict.fromkeys(btt_counts(), {})})
                 self.assertIn(reason, result["allAttackError"])
                 if reason == "budget":
                     self.assertIn(["task", "26/3"], self.requests)
@@ -1703,7 +2325,7 @@ class SnippetTest(unittest.TestCase):
                     self.assertEqual([[m["course"], m["lesson"], m["id"]] for m in result["misses"]], misses)
                     self.assertEqual(result["themes"]["26/3"], "Group 1 › Lesson 3")
                 else:
-                    self.assertEqual((ids, cd.all_attack_lessons(result["themes"])), ([], {}))
+                    self.assertEqual((ids, cd.course_lessons(result["themes"], 26)), ([], {}))
                     self.assertCountEqual([row[:3] for row in result["failed"]], misses[1::2])
                     self.assertTrue(all("budget" in row[3] for row in result["failed"]))
 
@@ -1725,7 +2347,7 @@ class SnippetTest(unittest.TestCase):
                 result, _ = self.attack_page(dict(fixture, elapsed=elapsed), {}, ranges=ranges)
                 self.assertTrue(result["ok"])
                 self.assertEqual([r[1] for r in self.requests if r[0] in ("page", "task")],
-                                 [24, 98, 42, 104, 9, "24/95", "98/57", "98/58", "24/81", "24/96", 26, "26/2", "26/3", "26/970302"])
+                                 [24, 98, 42, 104, 9, "24/95", "98/57", "98/58", "24/81", "24/96", 26, "26/2", "26/3", "26/970302", 99])
                 self.assertEqual(result["ranges"][0]["tasks"], [[1, 970301, True, 1, None], [2, 970302, True, 0.5, None],
                                                                 [3, 970303, True, 0.5, None]])
                 self.assertEqual(result["lessonStats"], {"98/57": [4, 0.75]})
@@ -1744,7 +2366,7 @@ class SnippetTest(unittest.TestCase):
                 else:
                     self.assertIn("budget", result["allAttackError"])
                     self.assertIsNone(result["allAttack"])
-                    self.assertFalse(cd.all_attack_lessons(result["themes"]))
+                    self.assertFalse(cd.course_lessons(result["themes"], 26))
                     self.assertEqual([s["course"] for s in result["new"]], [24])
 
     def test_course_26_incomplete_batches_leave_other_courses_and_cache_intact(self):
@@ -1758,9 +2380,10 @@ class SnippetTest(unittest.TestCase):
                         {"tasks": dict(fixture["tasks"], **{"26/970302": {"content": "<practice/>"}})}):
             result, _ = self.run_page(dict(fixture, **changes), timeout_ms=75, attack_chapters=[80, 90])
             self.assertTrue(result["ok"] and result["allAttackError"])
+            self.assertEqual(result["allAttackPoolError"], result["allAttackError"])
             self.assertIsNone(result["allAttack"])
             self.assertEqual(result["new"], [s for s in normal["new"] if s["course"] != 26])
-            self.assertFalse(cd.all_attack_lessons(result["themes"]))
+            self.assertFalse(cd.course_lessons(result["themes"], 26))
             for key in ("attackPool", "pool", "mate"):
                 self.assertEqual(result[key], normal[key])
         result, _ = self.run_page(fixture, misses=[[26, 3, 970302], [26, 2, 21], [98, 57, 970302]])
@@ -1808,7 +2431,9 @@ class SnippetTest(unittest.TestCase):
     def attack_page(self, changes, cache, **kwargs):
         known = {"24/3": [970101, 970102], "24/82": [970403], "24/95": [970201, 970203, 970205], "24/96": [970503],
                  "98/57": [970301, 970302, 970303, 970304], "42/85": [980101, 980102], "104/3": [980201], "9/3": [980301]}
-        return self.run_page(changes, known=known, attack_chapters=[80, 90], attack_cache=cache, timeout_ms=100, **kwargs)
+        warm = {key.split("/")[1]: {"solved": 0, "total": 1, "new": {"20": 1}} for key in ect_counts()}
+        return self.run_page(changes, known=known, attack_chapters=[80, 90], attack_cache=cache, timeout_ms=100,
+                             all_attack_cache=warm, **kwargs)
 
     def test_attack_pool_reuses_lists_and_cache_and_fetches_changed_lessons(self):
         cache = {
@@ -1828,6 +2453,10 @@ class SnippetTest(unittest.TestCase):
         }})
         self.assertEqual([s["id"] for s in result["new"]], [970202])
         self.assertEqual(calls, 4)  # 24/95 for solves, 98/57 and 98/58 for the mixed pool, 24/96 for attack.
+        del cache["81"]["total"]
+        result, calls = self.attack_page({}, cache)
+        self.assertEqual(calls, 4)
+        self.assertEqual(result["attackPool"]["lessons"]["81"]["new"], {"20": 2})
 
     def test_attack_pool_counts_cached_and_fetched_lists_even_after_the_mixed_pool_uses_the_budget(self):
         cache = {"96": {"chapter": 90, "solved": 1, "total": 3, "new": {"30": 1, "40": 1}}}
@@ -1880,7 +2509,7 @@ class SnippetTest(unittest.TestCase):
         self.assertLess(text.index("isFullCourseAccess"), gate)
         first_call = min(text.index(call) for call in ("await fetchTask(", "await taskList(", "await taskRecord(", "await mainLine("))
         self.assertLess(gate, first_call)
-        self.assertIn("const ALL_COURSES = [...COURSES, ...MATE_LESSONS.keys()]", text)
+        self.assertIn("const ALL_COURSES = [...COURSES, ...mates.keys()]", text)
         self.assertLess(text.index("for (const course of ALL_COURSES)"), gate)
         self.assertLess(text.index("if ((await coursePage(course)).access === false)"), gate)
 
@@ -1894,6 +2523,14 @@ class Signature(unittest.TestCase):
     def test_track_ck_takes_credits_only_by_keyword(self):
         # M009: credits is keyword-only, so a sixth positional argument is rejected.
         self.assertIs(inspect.signature(cd.track_ck).parameters["credits"].kind, inspect.Parameter.KEYWORD_ONLY)
+
+    def test_track_ck_and_in_pool_course_parameters(self):
+        track = inspect.signature(cd.track_ck).parameters
+        self.assertNotIn("baseline", track)
+        self.assertIs(track["baselines"].kind, inspect.Parameter.KEYWORD_ONLY)
+        pool = inspect.signature(cd.in_pool).parameters
+        self.assertNotIn("all_topics", pool)
+        self.assertIs(pool["course"].kind, inspect.Parameter.KEYWORD_ONLY)
 
 
 class ChessKingLogTest(unittest.TestCase):
@@ -1910,6 +2547,16 @@ class ChessKingLogTest(unittest.TestCase):
         self.assertIn("5/10 solved", ops["round"]["body"])
         self.assertEqual(positions[99]["id"], 970099)
 
+    def test_default_prepare_text_is_pinned(self):
+        snapshot = {"lessons": {"98/57": {"970301": 1, "970302": 0.5}}}
+        data = {cd.PLAN_PATH: PLAN, cd.CK_SNAPSHOT_PATH: snapshot}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "out" / "snippet.js"
+            with mock.patch.multiple(cd, CK_SNIPPET_PATH=path, load_json=data.get, load_items=lambda lists: [],
+                                     chapter_names=lambda folder: {90: {}}), contextlib.redirect_stdout(None):
+                cd.prepare(argparse.Namespace(full=False, misses=False))
+            self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(),
+                             "55c3ba5defe7583b7905a4af8d7a64d3f19d0a61605d8773dd3f9c55b2bfd9ce")
 
     def test_attempts_cover_fresh_and_hand_folded_solves_once(self):
         # Both solves are new to the log, but only the solve missing from the hand-updated snapshot goes to the round.
@@ -2049,11 +2696,13 @@ class ChessKingLogTest(unittest.TestCase):
 
     def test_prepare_reports_from_the_last_close_and_backfills_in_batches(self):
         with tempfile.TemporaryDirectory() as tmp:
-            paths = {name: os.path.join(tmp, name) for name in ("plan.json", "snap.json", "attempts.json", "misses.json", "s.js", "m.js")}
+            paths = {name: os.path.join(tmp, name) for name in ("plan.json", "state.json", "snap.json", "attempts.json", "misses.json", "s.js")}
+            paths["m.js"] = os.path.join(tmp, "out", "m.js")
             cd.save_json(paths["plan.json"], PLAN)
             cd.save_json(paths["snap.json"], {"at": "x", "lessons": {"98/57": {"970301": 1, "970302": 0.5, "970310": 0.3}}})
             patches = {
                 "PLAN_PATH": paths["plan.json"],
+                "STATE_PATH": paths["state.json"],
                 "CK_SNAPSHOT_PATH": paths["snap.json"],
                 "CK_ATTEMPTS_PATH": paths["attempts.json"],
                 "CK_MISSES_PATH": paths["misses.json"],
@@ -2083,128 +2732,6 @@ class ChessKingLogTest(unittest.TestCase):
                     self.assertIn("const MISSES = [[98, 57, 970302]];", f.read())
 
 
-class CKDeckTest(BoardTestCase):
-    def setUp(self):
-        super().setUp()
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.puzzles = Path(tmp.name) / "puzzles"
-        self.puzzles.mkdir()
-        self.deck = self.puzzles / "external.jsonl"
-        self.source = str(Path(tmp.name) / "ck_misses.json")
-        paths = mock.patch.multiple(cd, CK_MISSES_PATH=self.source, EXTERNAL_CARDS_PATH=str(self.deck))
-        paths.start()
-        self.addCleanup(paths.stop)
-        self.misses = [
-            {"id": "ck-98-401", "fen": MADE_UP_FEN, "line": ["Rd8#"], "day": None, "progress": 0},
-            {"id": "ck-98-402", "fen": "6k1/8/8/8/8/8/8/R5K1 w - - 0 1", "line": ["Ra8+", "Kf7", "Ra7+"],
-             "day": "2026-12-01", "progress": 0.5, "theme": "Topic C › Level 3"},
-            {"id": "ck-98-403", "fen": "7k/8/8/8/8/8/6K1/r7 b - - 0 1", "line": ["Ra2+"],
-             "day": "2026-12-01", "progress": 0.25, "theme": "Topic B"},
-        ]
-
-    def test_ordered_jsonl_is_byte_identical_on_rerun(self):
-        cd.save_json(self.source, self.misses)
-        records = [{"id": f"external:{miss['id']}"} for miss in self.misses]
-        self.board.put("deck", records + [{"id": "external:other-1"}, {"id": "mis-1"}], {})
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 3 written (3 new), 3 on the board")
-        expected = (
-            '{"id": "ck-98-403", "label": "Chess King · Topic B", "moves": ["Ra2+"], "solve_fen": "7k/8/8/8/8/8/6K1/r7 b - - 0 1"}\n'
-            '{"id": "ck-98-402", "label": "Chess King · Topic C › Level 3", "moves": ["Ra8+", "Kf7", "Ra7+"], '
-            '"solve_fen": "6k1/8/8/8/8/8/8/R5K1 w - - 0 1"}\n'
-            '{"id": "ck-98-401", "label": "Chess King", "moves": ["Rd8#"], "solve_fen": "6k1/5ppp/8/8/8/1q6/5PPP/3R2K1 w - - 0 30"}\n'
-        )
-        self.assertEqual(self.deck.read_bytes(), expected.encode("utf-8"))
-        os.utime(self.deck, (100, 100))
-        mtime = self.deck.stat().st_mtime_ns
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 3 unchanged, 3 on the board")
-        self.assertEqual(self.deck.stat().st_mtime_ns, mtime)
-        self.assertEqual(list(self.puzzles.iterdir()), [self.deck])
-        self.assertEqual(self.board.calls, ["deck", "deck"])
-
-    def test_sort_ties_skips_and_changed_card_ids(self):
-        latest = dict(self.misses[0], day="2026-12-02", progress=None)
-        tied = dict(self.misses[2], id="ck-98-400")
-        bad = [dict(latest, id="ck-98-404", fen=None), dict(latest, id="ck-98-405", line=[])]
-        cd.save_json(self.source, [*self.misses[1:], latest, tied, *bad])
-        self.deck.write_text('{"id": "ck-98-401", "label": "Old label"}\n', encoding="utf-8")
-        self.board.put("deck", [{"id": "external:ck-98-401"}, {"id": "external:ck-98-402"}], {})
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 4 written (3 new), 2 skipped, "
-                         "2 missing on the board: external:ck-98-400 · external:ck-98-403")
-        ids = [json.loads(line)["id"] for line in self.deck.read_bytes().splitlines()]
-        self.assertEqual(ids, ["ck-98-401", "ck-98-400", "ck-98-403", "ck-98-402"])
-
-    def test_missing_misses_leave_the_old_deck_alone(self):
-        self.deck.write_bytes(b"old deck\n")
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: skipped (ck_misses.json missing)")
-        self.assertEqual(self.deck.read_bytes(), b"old deck\n")
-        self.assertEqual(list(self.puzzles.iterdir()), [self.deck])
-        self.assertEqual(self.board.calls, [])
-
-    def test_missing_board_folder_is_left_absent(self):
-        cd.save_json(self.source, self.misses)
-        self.puzzles.rmdir()
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: skipped (board puzzles folder missing)")
-        self.assertFalse(self.puzzles.exists())
-        self.assertEqual(self.board.calls, [])
-
-    def test_no_matching_board_records_lists_only_three_missing_ids(self):
-        misses = [dict(self.misses[0], id=f"ck-98-{n}") for n in range(5)]
-        cd.save_json(self.source, misses)
-        records = [{"id": "external:ck-98-stale"}, {"id": "ck-98-0"}]
-        self.board.put("deck", records, {"external:ck-98-0": {"history": []}})
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 5 written (5 new), 5 missing on the board: "
-                         "external:ck-98-0 · external:ck-98-1 · external:ck-98-2 +2 more")
-
-    def test_board_failure_keeps_the_new_deck_and_rerun_rechecks_it(self):
-        cd.save_json(self.source, self.misses[:1])
-        self.board.failures["deck"] = ValueError("made-up failure")
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 1 written (1 new), board check unavailable (made-up failure)")
-        self.assertEqual(json.loads(self.deck.read_bytes())["id"], "ck-98-401")
-        self.board.failures.clear()
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 1 unchanged, 1 missing on the board: external:ck-98-401")
-
-    def test_failed_replace_preserves_the_old_file(self):
-        cd.save_json(self.source, self.misses)
-        old = b'{"id": "ck-98-401"}\n'
-        self.deck.write_bytes(old)
-        with mock.patch.object(cd.os, "replace", side_effect=OSError("made-up write failure")):
-            with self.assertRaisesRegex(OSError, "made-up write failure"):
-                cd.write_ck_deck()
-        self.assertEqual(self.deck.read_bytes(), old)
-        self.assertEqual(self.board.calls, [])
-
-    def test_changed_write_overwrites_a_stale_temporary_file(self):
-        miss = self.misses[0]
-        cd.save_json(self.source, [miss])
-        self.deck.write_bytes(b'{"id": "old"}\n')
-        tmp = self.puzzles / "external.jsonl.tmp"
-        tmp.write_bytes(b"partial card\n" * 100)
-        self.board.put("deck", [{"id": "external:ck-98-401"}], {})
-        self.assertEqual(cd.write_ck_deck(), "ck-deck: 1 written (1 new), 1 on the board")
-        self.assertEqual(json.loads(self.deck.read_bytes()), cd.external_card(miss))
-        self.assertFalse(tmp.exists())
-
-    def test_ck_deck_command_prints_a_write_failure(self):
-        cd.save_json(self.source, self.misses)
-        with mock.patch.object(cd.os, "replace", side_effect=OSError("made-up write failure")):
-            with contextlib.redirect_stdout(io.StringIO()) as output:
-                cd.COMMANDS["ck-deck"](argparse.Namespace(dry_run=False))
-        self.assertEqual(output.getvalue(), "ck-deck: failed (made-up write failure)\n")
-
-    def test_ck_deck_dry_run_counts_new_ids_and_leaves_the_file_alone(self):
-        cd.save_json(self.source, self.misses)
-        old = b'{"id": "ck-98-401"}\n'
-        self.deck.write_bytes(old)
-        with mock.patch.object(sys, "argv", ["close_day.py", "ck-deck", "--dry-run"]), contextlib.redirect_stdout(io.StringIO()) as output:
-            args = cd.parse_args()
-            cd.COMMANDS[args.command](args)
-        self.assertEqual(output.getvalue(), "ck-deck: would write 3 cards (2 new)\n")
-        self.assertEqual(self.deck.read_bytes(), old)
-        self.assertEqual(list(self.puzzles.iterdir()), [self.deck])
-        self.assertEqual(self.board.calls, [])
-
-
 class PlannedRounds:
     # 12/3: 30 king-defender (chapter 90) solves came in while discovered-check rounds (chapter 80) were open.
     # A planned round's chapter comes from the weekly plan files, found by the round's header in the item's notes,
@@ -2214,7 +2741,7 @@ class PlannedRounds:
     ALL = "Chess King: Attack ECT 2 10 tasks (all topics 50~70)"
     ALL_INSTRUCTION = (
         "Elementary Chess Tactics 2 → Test → tick all chapters → New → Difficulty 50~70 → 10 tasks. "
-        "Before moving, list every check, capture and threat. For a capture, count the attackers again. Mark the round complete when you finish."
+        f"Before moving: list every check, capture and threat; for a capture, count the attackers again. {cd.FINISH}"
     )
 
     def setUp(self):
@@ -2250,6 +2777,122 @@ class PlannedRounds:
 
 
 class AttackChapterTest(PlannedRounds, unittest.TestCase):
+    def test_btt_titles_instruction_and_recognition(self):
+        expected = ("Beginner Tactics Themes 1 → Test → tick all chapters → New → 10 tasks. "
+                    "Before moving: list every check, capture and threat; for a capture, count the attackers again. "
+                    f"{cd.FINISH}")
+        marker = self.WEEK.format("1/12")
+        for diagnostic, label in ((False, ""), (True, " (diagnostic)")):
+            title, notes = cd.course_round(None, CONFIG, course=99, diagnostic=diagnostic)
+            self.assertEqual(title, f"Chess King: Attack BTT 1{label} 10 tasks (all topics)")
+            self.assertEqual(notes, expected)
+            attack = item("btt", title, notes="  " + notes + "\nDifficulty 40~70\n\n" + marker)
+            self.assertEqual(cd.count_pool(title, CONFIG), "attack")
+            self.assertEqual(cd.round_course(attack, CONFIG), 99)
+            self.assertNotEqual(cd.round_course(attack, CONFIG), 26)
+            self.assertEqual(cd.round_course(attack, CONFIG), 99)
+            self.assertIsNone(cd.round_band(attack["notes"], CONFIG))
+            self.assertIsNone(cd.round_chapter(attack, cd.planned_chapters(self.tmp), {}, CONFIG))
+        for title, notes in (("Chess King: Mixed defense 10 tasks", expected), (self.DC, "Other\n" + expected),
+                             (self.DC, marker + "\n" + expected), ("Chess King 10 tasks ①", expected)):
+            self.assertNotEqual(cd.round_course(item("x", title, notes=notes), CONFIG), 99)
+        write = dict(CONFIG["write"], ck_attack="A", ck_tasks="{n}T")
+        self.assertEqual(cd.course_round(None, dict(CONFIG, write=write), 4, course=99)[0], "A BTT 1 4T (all topics)")
+
+    def test_only_btt_can_take_course_99_and_only_course_99_can_fund_btt(self):
+        btt = item("btt", "Chess King: Attack 10 tasks", notes=courses.COURSES[99]["name"] + cd.ALL_CHAPTERS)
+        self.assertTrue(cd.in_pool("attack", {"course": 26}, course=26))
+        self.assertFalse(cd.in_pool("attack", {"course": 99}, course=26))
+        for course in (24, 26, 98):
+            self.close([btt], [dict(s, course=course) for s in self.solves(80, 10)])
+            self.assertEqual(self.credits, {})
+            self.assertFalse(btt["completed"])
+        others = [self.attack("chapter", self.DC, -1, "1/12"), item("ect", self.ALL, notes=self.ALL_INSTRUCTION),
+                  item("mixed", "Chess King: Mixed defense 10 tasks"), item("generic", "Chess King 10 tasks ①")]
+        self.close(others, [dict(s, course=99) for s in self.solves(80, 10)])
+        self.assertEqual(self.credits, {})
+        self.assertFalse(any(row["completed"] for row in others))
+
+    CTB = "Chess King: Chess Tactics for Beginners, {}, {}"
+
+    def test_ctb_rounds_are_known_by_their_course_and_chapter(self):
+        # The notes of a trial round: a hand mark above the marker of a planned round of another course.
+        notes = ("Chess Tactics for Beginners → Test → tick only the chapter Mate in 2 (its six parts belong to it) → New → "
+                 "no difficulty limit → 10 tasks.\n\n[Changed by hand · 12/1] Trial round\n\n" + self.WEEK.format("top-up 1"))
+        planned = cd.planned_chapters(self.tmp)
+        for chapter, name in ((2, "Mate in 1"), (9, "Winning material"), (14, "Draw"), (15, "Mate in 2"),
+                              (22, "Sacrifice material"), (27, "How to proceed?")):
+            for size, words in ((10, "10 tasks"), (3, "3 tasks (left)"), (12, "12 problems"), (5, "5 tasks (trial)")):
+                with self.subTest(name=name, words=words):
+                    row = item("ctb", self.CTB.format(name, words), notes=notes)
+                    self.assertEqual(cd.count_pool(row["title"], CONFIG), "ctb")
+                    self.assertEqual(cd.round_course(row, CONFIG), 8)
+                    self.assertTrue(cd.round_course(row, CONFIG) == 8)
+                    self.assertEqual(cd.round_chapter(row, planned, {}, CONFIG), chapter)
+                    self.assertEqual((cd.round_size(row["title"], CONFIG), cd.round_band(row["notes"], CONFIG)), (size, None))
+        for title in (self.CTB.format("Mate in 3", "10 tasks"), self.CTB.format("mate in 2", "10 tasks"),
+                      self.CTB.format("Mate in 2", "ten tasks"), "Chess King: Chess Tactics for Beginners, 10 tasks",
+                      "Chess King: Chess Tactics for Beginners 2, Mate in 2, 10 tasks", "Chess Tactics for Beginners, Mate in 2, 10 tasks",
+                      "10 tasks, any chapter"):
+            with self.subTest(title=title):
+                self.assertIsNone(cd.count_pool(title, CONFIG))
+                self.assertIsNone(cd.round_course(item("x", title, notes=notes), CONFIG))
+
+    def test_ctb_round_text_names_the_chapter(self):
+        title, notes = cd.course_round(None, CONFIG, 7, course=8, chapter=15)
+        self.assertEqual(title, self.CTB.format("Mate in 2", "7 tasks"))
+        self.assertEqual(notes, "Chess Tactics for Beginners → Test → tick only the chapter Mate in 2 → New → 7 tasks. "
+                                "Before moving: list every check, capture and threat; for a capture, count the attackers again. "
+                                f"{cd.FINISH}")
+
+    def test_only_ctb_rounds_take_course_8_and_only_from_their_chapter(self):
+        ctb = item("ctb", self.CTB.format("Mate in 2", "3 tasks"))
+        btt = item("btt", "Chess King: Attack BTT 1 10 tasks (all topics)", notes=courses.COURSES[99]["name"] + cd.ALL_CHAPTERS)
+        others = [self.attack("chapter", self.DC, -1, "1/12"), item("ect", self.ALL, notes=self.ALL_INSTRUCTION), btt,
+                  item("mixed", "Chess King: Mixed defense 10 tasks"), item("generic", "Chess King 10 tasks ①")]
+        self.close([ctb, *others], ctb_solves(5, 3) + ctb_solves(27, 3, first=20))
+        self.assertEqual(self.credits, {})
+        # The chapter number 15 also exists in other courses.
+        self.close([ctb], [dict(s, course=course) for course in (24, 26, 98, 99) for s in self.solves(15, 3)])
+        self.assertEqual(self.credits, {})
+        self.assertFalse(any(row["completed"] for row in [ctb, *others]))
+        self.close([ctb, *others], ctb_solves(27, 1, first=20) + ctb_solves(16, 1) + ctb_solves(21, 2, first=5))
+        self.assertEqual(self.credits, {f"8/{n}": (ctb, None) for n in (1, 5, 6)})
+        self.assertTrue(ctb["completed"])
+        self.assertFalse(any(row["completed"] for row in others))
+
+    def test_ctb_partial_carries_and_finishes(self):
+        row = item("ctb", self.CTB.format("Mate in 2", "10 tasks"), notes="steps\nDifficulty 40~50")
+        solves = ctb_solves(19, 10)
+        self.close([row], solves[:7])
+        self.assertEqual(row["title"], self.CTB.format("Mate in 2", "3 tasks (left)"))
+        self.assertIn("[Progress · 12/1] 7/10 solved", row["notes"])
+        holder = item("next", "Chess King: Next round", TODAY)
+        with contextlib.redirect_stdout(None):
+            cd.shift_streams(PLAN, {}, [row, holder], {}, [], TODAY, {"openings": [], "partial": 0}, CONFIG)
+        self.assertEqual(holder["title"], row["title"])
+        self.close([holder], solves[7:])
+        self.assertEqual(self.credits, {f"8/{n}": (holder, (40, 50)) for n in (8, 9, 10)})
+        self.assertTrue(holder["completed"])
+        self.assertIn("[Result · 12/1 solved ahead]", holder["notes"])
+
+    def test_btt_partial_carries_and_finishes(self):
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        attack = item("btt", title, notes=notes)
+        solves = [dict(s, course=99) for s in self.solves(2, 10)]
+        self.close([attack], solves[:7])
+        self.assertEqual(attack["title"], "Chess King: Attack BTT 1 3 tasks (left)")
+        self.assertIn("[Progress · 12/1] 7/10 solved", attack["notes"])
+        holder = item("next", "Chess King: Next round", TODAY)
+        with contextlib.redirect_stdout(None):
+            cd.shift_streams(PLAN, {}, [attack, holder], {}, [], TODAY, {"openings": [], "partial": 0}, CONFIG)
+        self.assertEqual(holder["title"], attack["title"])
+        self.assertEqual(cd.round_course(holder, CONFIG), 99)
+        self.close([holder], solves[7:])
+        self.assertEqual(self.credits, {f"99/{n}": (holder, None) for n in (8, 9, 10)})
+        self.assertTrue(holder["completed"])
+        self.assertIn("[Result · 12/1 solved ahead]", holder["notes"])
+
     def test_course_26_and_old_attack_never_exchange_solves(self):
         for reverse in (False, True):
             new = item("ect", self.ALL, notes=self.ALL_INSTRUCTION, slot=int(reverse))
@@ -2280,8 +2923,8 @@ class AttackChapterTest(PlannedRounds, unittest.TestCase):
         next_item = item("next", "Chess King: Next round", TODAY)
         cd.shift_streams(PLAN, {}, [attack, next_item], {}, [], TODAY, {"openings": [], "partial": 0}, CONFIG)
         self.assertEqual(next_item["title"], "Chess King: Attack ECT 2 3 tasks (left)")
-        self.assertTrue(cd.is_all_attack(next_item, CONFIG))
-        self.assertTrue(cd.is_all_attack(attack, CONFIG))
+        self.assertEqual(cd.round_course(next_item, CONFIG), 26)
+        self.assertEqual(cd.round_course(attack, CONFIG), 26)
         self.assertIsNone(cd.round_chapter(attack, {}, {}, CONFIG))
 
     def test_all_topics_requires_an_explicit_attack_instruction(self):
@@ -2293,14 +2936,14 @@ class AttackChapterTest(PlannedRounds, unittest.TestCase):
             ("Chess King: Mixed defense 10 tasks", self.ALL_INSTRUCTION),
         ):
             with self.subTest(title=title, notes=notes):
-                self.assertFalse(cd.is_all_attack(item("x", title, notes=notes), CONFIG))
+                self.assertNotEqual(cd.round_course(item("x", title, notes=notes), CONFIG), 26)
 
     def test_all_topics_mentions_in_later_notes_are_ignored(self):
         for marker in (self.WEEK.format("1/12"), self.WEEK.format("top-up 1"), "[Progress · 12/1]",
                        "[Solved ahead · 12/1]", "[Result · 12/1]", "Other notes"):
             with self.subTest(marker=marker):
                 notes = f"Chapter 4 discovered check only\n\n{marker}\n{self.ALL_INSTRUCTION}"
-                self.assertFalse(cd.is_all_attack(item("dc", self.DC, notes=notes), CONFIG))
+                self.assertNotEqual(cd.round_course(item("dc", self.DC, notes=notes), CONFIG), 26)
 
     def test_king_defender_solves_settle_the_king_defender_rounds_and_leave_discovered_check_open(self):
         items = [
@@ -2515,6 +3158,22 @@ class ExtraRoundTest(PlannedRounds, unittest.TestCase):
         self.assertEqual([row[1] for row in extras],
                          ["Chess King: Attack ECT 2 1 tasks", "Chess King: Attack 1 tasks (king defenders)"])
 
+    def test_course_8_extras_are_one_round_per_chapter_without_a_band(self):
+        extras, lines = self.plan_extras([], ctb_solves(20, 2) + ctb_solves(3, 1, first=10) + ctb_solves(17, 1, first=20, progress=0.7))
+        titles = [f"Chess King: Chess Tactics for Beginners, {name}" for name in ("Mate in 1, 1 tasks", "Mate in 2, 3 tasks")]
+        self.assertEqual([row[1] for row in extras], titles)
+        self.assertEqual(extras[1][2].splitlines()[:4], [
+            cd.course_round(None, CONFIG, 3, course=8, chapter=15)[1],
+            "Extra round: solved on 12/1 beyond the plan.", "", "[Result · 12/1 done]",
+        ])
+        self.assertIn("ck: 2 extra round(s) for 4 solve(s) beyond the plan", lines)
+
+    def test_extras_of_the_other_all_topics_courses_stay_one_round(self):
+        solves = [dict(s, course=course, id=s["id"] + chapter) for course in (26, 99) for chapter in (15, 22) for s in self.solves(chapter, 2)]
+        extras, lines = self.plan_extras([], solves)
+        self.assertEqual(len(extras), 2)
+        self.assertIn("ck: 2 extra round(s) for 8 solve(s) beyond the plan", lines)
+
     def test_without_points_the_extra_round_has_no_band_and_says_so(self):
         extras, _ = self.plan_extras([], self.solves(90, 4))
         ((date, title, notes, list_name),) = extras
@@ -2561,7 +3220,7 @@ class UnknownChessKingKindTest(unittest.TestCase):
         return [
             item("trial", self.BLUNDERS, day=TODAY + datetime.timedelta(days=1), notes=hand),
             item("late", self.BLUNDERS, day=DAY, notes="Chess Opening Blunders › Petrov → #1~10 in order, 10 tasks."),
-            item("ticked", self.BLUNDERS, day=DAY, completed=True, notes="checked by the coaching session"),
+            item("ticked", self.BLUNDERS, day=DAY, completed=True, notes="checked by hand"),
             item("mixed", "Chess King: Mixed defense 10 tasks (30~40)", day=TODAY + datetime.timedelta(days=1), notes="steps"),
         ]
 
@@ -2663,9 +3322,11 @@ class ExplainTest(unittest.TestCase):
         self.assertFalse(any("explained" in s for s in solves))
 
     def test_slow_explainer_times_out(self):
-        self.use("slow", timeout=1)
-        report = cd.explain_answers(self.solves())
+        command = (sys.executable, "-I", "-c", "import time; time.sleep(10)")
+        with mock.patch.multiple(cd, EXPLAIN_COMMAND=command, EXPLAIN_TIMEOUT=1):
+            report = cd.explain_answers(self.solves())
         self.assertTrue(report[0].startswith("ck: move explainer unavailable (Command"), report)
+        self.assertIn("timed out after 1 seconds", report[0])
 
     def test_nothing_to_explain_starts_nothing(self):
         with mock.patch.object(cd, "EXPLAIN_COMMAND", ("/nonexistent/explainer",)):
@@ -2685,7 +3346,7 @@ class StudyLogTest(unittest.TestCase):
             self.study("v2", "Video: watched early", DAY + datetime.timedelta(days=2)),
             self.study("v3", "Video: not watched", DAY, completed=False),
             item("g1", "Rapid game 1", completed=True),
-            item("t1", "Threat quiz x10", completed=True),
+            item("s1", "Safety check x10", completed=True),
             # Older than the lookback.
             self.study("v4", "Video: too old", DAY - datetime.timedelta(days=20)),
             # A legacy stream prefix still counts.
@@ -2752,7 +3413,7 @@ class StudyLogTest(unittest.TestCase):
 
 class HealthTest(unittest.TestCase):
     def test_weekly_steps_match_the_four_weekly_check_fixes(self):
-        self.assertEqual(cd.WEEKLY_HEALTH_STEPS, {
+        self.assertEqual({step for _, step, fix in cd.health_rules() if "weekly check" in fix}, {
             "Re-band did not settle", "Chess King attack pool", "Chess King mixed pool low", "Chess King defense used up",
         })
 
@@ -2792,7 +3453,7 @@ class HealthTest(unittest.TestCase):
         )
 
     def test_a_quiz_not_on_the_board_yet_is_no_problem_but_a_failing_one_is(self):
-        # Until the board PRs bring them, deck, safety and threats answer "not on the board yet" every night.
+        # A board without these drills answers "not on the board yet" every night.
         quiet = [(None, "puzzles: deck unavailable (not on the board yet)")]
         self.assertEqual(cd.health_problems(quiet, TODAY, CONFIG), [])
         failing = [(None, "puzzles: deck unavailable (Expecting value: line 1 column 1 (char 0))")]
@@ -2849,18 +3510,13 @@ class HealthTest(unittest.TestCase):
             "ck: skipped (ck_snapshot.json missing), Chess King items neither checked nor moved": "Chess King snapshot",
             "games: skipped, Chess.com archive unavailable (<urlopen error timed out>)": "Chess.com games",
             "puzzles: scan unavailable (Expecting value: line 1 column 1 (char 0))": "Board puzzle answers",
-            "puzzles: threats unavailable (not on the board yet)": None,
+            "puzzles: safety unavailable (not on the board yet)": None,
             "close_day apply error: made-up crash": "Close script error",
             "games: no unclosed day to check": None,
             "ck: 3 new solve(s) had no item": None,
             "ck: move explainer unavailable (exit 2), plain move names kept": None,
-            "ck-deck: 2 written (1 new), 1 missing on the board: external:ck-98-1": "Chess King deck",
-            "ck-deck: 2 unchanged, 3 skipped, 1 missing on the board: external:ck-98-1": "Chess King deck",
-            "ck-deck: 2 unchanged, 2 on the board": None,
-            "ck-deck: 2 written (2 new), board check unavailable (made-up failure)": None,
-            "ck-deck: skipped (ck_misses.json missing)": None,
-            "ck-deck: skipped (board puzzles folder missing)": None,
-            "ck-deck: would write 2 cards (1 new)": None,
+            "ck-deck: failed (made-up write failure)": None,
+            "ck-deck: 2 written (1 new), 1 missing on the board: external:ck-98-1": None,
             "health: ok": None,
         }
         for message, step in cases.items():
@@ -2930,6 +3586,16 @@ class HealthTest(unittest.TestCase):
         self.assertEqual(cd.health_problems([(stamp.replace(hour=2), "x")], TODAY, CONFIG)[0]["step"], "Late run")
         later_start = cd.settings(dict(PLAN, day_start_hour=5))
         self.assertEqual(cd.health_problems([(stamp.replace(hour=6), "x")], TODAY, later_start), [])
+
+    def test_late_run_and_readout_fixes(self):
+        stamp = datetime.datetime(2026, 12, 2, 9, 12)
+        config = cd.settings(dict(PLAN, day_start_hour=5))
+        for reason in ("timeout", "browser pane hidden", "background"):
+            entries = [(stamp, f"ck: skipped ({reason}), Chess King items neither checked nor moved")]
+            self.assertEqual(cd.health_lines(cd.health_problems(entries, TODAY, config)), [
+                "· Late run: Ran 12/2 09:12; keep the Mac awake at 05:00",
+                f"· Chess King readout: Keep the Chess King tab visible, then rerun the overnight close ({reason})",
+            ])
 
     def test_rerun_later_in_the_day_is_not_a_late_run(self):
         # The day was already closed by the 03:00 run, so a manual run at 15:00 closes nothing.
@@ -3049,8 +3715,6 @@ class FakeCloseTestCase(unittest.TestCase):
         self.fake = FakeReminders(rows)
         self.logged = []
         self.board = FakeBoard(fixtures=False)
-        os.mkdir(self.path("puzzles"))
-        self.deck = Path(self.tmp) / "puzzles" / "external.jsonl"
         os.mkdir(self.path("plans"))
         cd.save_json(self.path("plans/2026-12-07.json"), {"chapters": ExtraRoundTest.TABLE})
         patches = {
@@ -3063,7 +3727,6 @@ class FakeCloseTestCase(unittest.TestCase):
             "CK_SNAPSHOT_PATH": self.path("snapshot.json"),
             "CK_ATTEMPTS_PATH": self.path("ck_attempts.json"),
             "CK_MISSES_PATH": self.path("ck_misses.json"),
-            "EXTERNAL_CARDS_PATH": str(self.deck),
             "STUDY_LOG_PATH": self.path("study_log.json"),
             "HEALTH_PATH": self.path("batch_health.json"),
             "LOG_PATH": self.path("run.log"),
@@ -3079,21 +3742,39 @@ class FakeCloseTestCase(unittest.TestCase):
         stack.enter_context(mock.patch.object(add_days, "SLOTS_PATH", self.path("slots.json")))
         stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
         self.addCleanup(stack.close)
+        cd.plan_settings.cache_clear()
+        self.addCleanup(cd.plan_settings.cache_clear)
 
     def mate_item(self, *, seeded=True, partial_min_share=1.0, slot_name="Simple Defense mate ×10",
-                  aliases=(), item_title="Simple Defense mate ×10", **kwargs):
+                  aliases=(), item_title="Simple Defense mate ×10", category="puzzles", **kwargs):
         self.result_fn = mate_result
         if seeded:
             snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
-            snapshot["lessons"].setdefault("42/85", {})
+            for key in cd.mate_lesson_keys():
+                snapshot["lessons"].setdefault(key, {})
             cd.save_json(cd.CK_SNAPSHOT_PATH, snapshot)
-        slot = {"name": slot_name, "aliases": list(aliases), "body": "@ck_mate_defense", "category": "puzzles"}
+        slot = {"name": slot_name, "aliases": list(aliases), "body": "@ck_mate_defense", "category": category}
         self.plan = dict(self.plan, partial_min_share=partial_min_share,
                          templates={k: slots + [slot] for k, slots in self.plan["templates"].items()})
         cd.save_json(cd.PLAN_PATH, self.plan)
-        row = dict(item("mate", item_title, **kwargs), list="Puzzles")
+        row = dict(item("mate", item_title, **kwargs), list=self.plan["lists"][category])
         self.fake.rows.append(row)
         return row
+
+    @contextlib.contextmanager
+    def untouched_board_folder(self, leftover=False):
+        # The board's puzzles folder in a made-up home, empty or with the card file of an earlier close.
+        # Nobody may open that file, so reading it would fail too. A path constant was made from the real home at import,
+        # so the close may not have one for the board's data at all.
+        self.assertEqual([name for name, value in vars(cd).items() if isinstance(value, str) and "Chess Coach Board/" in value], [])
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, HOME=home):
+            folder = Path(home) / "Library/Application Support/Chess Coach Board/data/puzzles"
+            folder.mkdir(parents=True)
+            if leftover:
+                (folder / "external.jsonl").touch(mode=0)
+            before = {path.name: path.stat() for path in folder.iterdir()}
+            yield
+            self.assertEqual({path.name: path.stat() for path in folder.iterdir()}, before)
 
     def log(self, message):
         self.logged.append(message)
@@ -3492,6 +4173,586 @@ class LegacyAttempts(FakeCloseTestCase):
 
 
 class RoundAttemptTest(FakeCloseTestCase):
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_new_courses_from_page_through_baseline_credit_and_extras(self):
+        browser = SnippetTest()
+        fixture = browser.ect_page()
+        prior, _ = browser.run_page(fixture, full=True)
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": prior["lessons"]})
+        args = argparse.Namespace(full=False, misses=False)
+        original = cd.prepare(args, items=[], write=False)
+        with mock.patch.dict(courses.COURSES, PRACTICE_COURSES):
+            rounds = []
+            for course, row in PRACTICE_COURSES.items():
+                title, notes = cd.course_round((30, 40), CONFIG, 2, course=course, chapter=57)
+                rounds.append(item(str(course), title, notes=notes))
+                leaf = dict(item=dict(id=57, caption="Cover"), tasksCount=dict(solved=1, total=6))
+                tree = [leaf]
+                if course == 701:
+                    tree = [dict(item=dict(id=1, caption="Root"), subItems=[leaf, dict(item=dict(id=59))])]
+                fixture["courses"][str(course)] = tree
+                fixture["taskLists"][f"{course}/57"] = [
+                    dict(id=970301 + i, progress=0.5 if i == 1 else 1, totalPoints=35, isSolved=i == 0)
+                    for i in range(6)
+                ]
+                fixture["tasks"][f"{course}/970302"] = fixture["tasks"]["98/970302"]
+            first = cd.prepare(args, items=[], write=False)
+            baseline, _ = browser.run_page(fixture, snippet=first)
+            self.assertEqual([r[1] for r in browser.requests if r[0] == "page"][-4:], list(PRACTICE_COURSES))
+            self.assertEqual([s["course"] for s in baseline["new"]], list(PRACTICE_COURSES))
+            self.fake.rows.extend(rounds)
+            self.apply(dict(baseline, at=ck_result([])["at"]))
+            self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"], [])
+            snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+            for course, row in PRACTICE_COURSES.items():
+                suffix = ": Cover 1/6" if course == 703 else ""
+                self.assertIn(f"ck-{row['key']}: absorbed 1 baseline solve(s){suffix}", self.logged)
+                self.assertEqual(snapshot["lessons"][f"{course}/57"], {"970301": 1})
+            self.assertFalse(any(r["completed"] for r in rounds))
+            pool = snapshot["pool"]
+            self.assertNotIn("defense_shield", pool)
+            self.assertEqual(pool["defense_safe"]["new"], {"57": 5})
+            for family in ("defense_fort", "attack_spear"):
+                self.assertEqual(pool[family]["new"], {"30": 5})
+            idle, _ = browser.run_page(fixture, snippet=cd.prepare(args, items=[], write=False))
+            self.assertFalse(set(PRACTICE_COURSES).intersection(r[1] for r in browser.requests if r[0] == "page"))
+            self.assertFalse(any(row["key"] in idle for row in PRACTICE_COURSES.values()))
+            for course in PRACTICE_COURSES:
+                tree = fixture["courses"][str(course)]
+                leaf = tree[0]["subItems"][0] if course == 701 else tree[0]
+                leaf["tasksCount"]["solved"] = 4
+                for task in fixture["taskLists"][f"{course}/57"][1:4]:
+                    task["isSolved"] = True
+            result, _ = browser.run_page(fixture, snippet=cd.prepare(args, items=rounds, write=False))
+            self.assertEqual(len(result["new"]), 12)
+            with mock.patch.object(cd, "explain_answers", return_value=[]):
+                self.apply(dict(result, at=ck_result([])["at"]))
+            self.assertTrue(all(r["completed"] for r in rounds))
+            attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+            self.assertEqual(len(attempts), 12)
+            self.assertEqual([m["id"] for m in cd.load_json(cd.CK_MISSES_PATH, None)],
+                             [f"ck-{course}-970302" for course in PRACTICE_COURSES])
+            for course, row in PRACTICE_COURSES.items():
+                extra, = [r for r in self.fake.rows if r not in rounds and cd.round_course(r, CONFIG) == course]
+                self.assertTrue(extra["completed"])
+                band = [30, 40] if row["kind"] == "band" else None
+                family = row["side"] + "_" + row["key"]
+                self.assertEqual([(a["task_id"], a["item_id"], a["family"], a["band"], a["theme"])
+                                  for a in attempts if a["course"] == course],
+                                 [(970302 + i, target, family, band, "Cover")
+                                  for i, target in enumerate([str(course), str(course), extra["id"]])])
+            self.assertIn("ck-shield: 12/1 first-try clean 67% (2/3)", self.logged)
+            self.assertIn("ck-safe: 12/1 Cover first-try clean 67% (2/3)", self.logged)
+        restored = cd.prepare(args, items=[], write=False)
+        self.assertEqual(snippet_pages(restored).keys(), snippet_pages(original).keys())
+        for course, row in PRACTICE_COURSES.items():
+            self.assertNotIn(f'"{course}/57"', restored)
+            self.assertNotIn(f'"{row["key"]}"', restored)
+
+    def test_band_stock_needs_a_successful_scan_before_it_can_be_skipped(self):
+        args = argparse.Namespace(full=False, misses=False)
+        with mock.patch.dict(courses.COURSES, {702: PRACTICE_COURSES[702]}):
+            for error, counts, expected in (("offline", None, True), (None, None, True), (None, {}, False)):
+                with self.subTest(error=error, counts=counts):
+                    pool = {"defense_fort": dict(error=error, new=counts, unscanned=int(counts is None), lessons={})}
+                    cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {"702/57": {}}, "pool": pool})
+                    snippet = cd.prepare(args, items=[], write=False)
+                    self.assertEqual(702 in snippet_pages(snippet), expected)
+                    fast = cd.prepare(args, items=[], write=False, count_pools=False)
+                    self.assertNotIn(702, snippet_pages(fast))
+
+    def test_new_courses_partial_ahead_and_independent_failures(self):
+        self.seed(*(f"{course}/57" for course in PRACTICE_COURSES))
+        args = argparse.Namespace(ck=self.path("ck_result.json"), dry_run=False)
+        with mock.patch.dict(courses.COURSES, PRACTICE_COURSES):
+            ids = list(PRACTICE_COURSES)
+            for failed, partial in zip(ids, ids[1:] + ids[:1]):
+                with self.subTest(failed=failed, partial=partial):
+                    result = dict(ck_result([]), poolsSkipped=True, safeTotals={"703/57": 6})
+                    rounds = [item("mixed", "Chess King: Mixed defense 1 tasks"), item("any", "Chess King 10 tasks ①")]
+                    for course, row in PRACTICE_COURSES.items():
+                        title, notes = cd.course_round((30, 40), CONFIG, 2, course=course, chapter=57)
+                        rounds.append(item(str(course), title, TODAY, notes=notes))
+                        n = 1 if course == partial else 2
+                        result[row["key"]] = {f"{course}/57": n}
+                        result[row["key"] + "Error"] = "offline" if failed == course else None
+                        result["new"].extend(dict(solve(i, 1, course=course), chapter=57) for i in range(n))
+                    cd.save_json(args.ck, result)
+                    report, ahead, extras, files, _ = cd.check_ck_readout(
+                        args, TODAY, TODAY, PLAN, CONFIG, rounds, {}, puzzle_progress={})
+                    self.assertIn("ck-" + PRACTICE_COURSES[failed]["key"] + ": not read (offline)", report)
+                    self.assertEqual((ahead["partial"], ahead["openings"], extras), (1, [TODAY, TODAY], []))
+                    self.assertFalse(any(r["completed"] for r in rounds[:2]))
+                    attempts = files[cd.CK_ATTEMPTS_PATH]["attempts"]
+                    self.assertEqual([(a["course"], a["item_id"]) for a in attempts],
+                                     [(s["course"], str(s["course"])) for s in result["new"] if s["course"] != failed])
+                    for rnd in rounds[2:]:
+                        if rnd["id"] == str(failed):
+                            self.assertFalse(rnd["completed"])
+                            self.assertNotIn("[Solved ahead", rnd["notes"])
+                        elif rnd["completed"]:
+                            self.assertEqual(rnd["day"], DAY)
+                        else:
+                            self.assertTrue(rnd["title"].endswith("1 tasks (left)"))
+                            self.assertIn("[Solved ahead", rnd["notes"])
+
+    @unittest.skipUnless(NODE, "node is not installed")
+    def test_optional_full_misses_and_switch_use_current_table(self):
+        browser = SnippetTest()
+        fixture = browser.ect_page()
+        fixture["courses"]["701"] = [dict(item=dict(id=57, caption="Cover"), tasksCount=dict(solved=1, total=1))]
+        fixture["taskLists"]["701/57"] = [dict(id=970302, progress=0.5, isSolved=True, totalPoints=30)]
+        fixture["tasks"]["701/970302"] = fixture["tasks"]["98/970302"]
+        row = dict(PRACTICE_COURSES[701], tasks=1, switch="course_shield", field="guard", tag="ck-quiet")
+        args = argparse.Namespace(full=True, misses=False)
+        path = self.path("misses.js")
+        with mock.patch.dict(courses.COURSES, {701: row}), mock.patch.object(cd, "CK_MISSES_SNIPPET_PATH", path):
+            self.assertNotIn("701", cd.prepare(args, items=[], write=False))
+            cd.save_json(cd.PLAN_PATH, dict(PLAN, course_shield=True))
+            self.assertNotIn("701", cd.prepare(args, items=[], write=False, count_pools=False))
+            full, _ = browser.run_page(fixture, snippet=cd.prepare(args, items=[], write=False))
+            self.assertIsNone(full["guardError"])
+            self.assertEqual(full["lessons"]["701/57"], {"970302": 0.5})
+            cd.save_json(self.path("full.json"), full)
+            cd.save_snapshot(argparse.Namespace(json=self.path("full.json")))
+            self.assertIn("ck-quiet: absorbed 1 baseline solve(s)", self.logged)
+            cd.prepare_misses({"lessons": {"701/57": {"970302": 0.5}}}, 1)
+            misses, _ = browser.run_page(fixture, snippet=Path(path).read_text())
+            self.assertEqual(misses["themes"], {"701/57": "Cover"})
+            self.assertEqual([m["course"] for m in misses["misses"]], [701])
+        self.assertNotIn("701", cd.render_snippet(True, {}, [], []))
+
+    def test_changed_core_and_mate_rows_update_ranges_keys_and_health(self):
+        topics = dict(courses.COURSES[98], levels={5: (123, 3)}, level_name="Hold")
+        title = "Chess King: Defense Level 5 #1~3"
+        args = argparse.Namespace(full=False, misses=False)
+        with mock.patch.dict(courses.COURSES, {705: topics, 706: dict(kind="mate", lessons=(57,))}):
+            del courses.COURSES[98]
+            self.assertEqual(cd.defense_range(item("level", title), CONFIG), (5, 1, 3))
+            snippet = cd.prepare(args, items=[item("level", title)], write=False)
+            self.assertIn('const RANGES = [{"course": 705, "lesson": 123, "from": 1, "to": 3, "lines": true}];', snippet)
+            self.assertTrue(cd.is_mate_defense(solve(1, 1, course=706)))
+            self.assertIn("706/57", cd.mate_read_error({"mate": {}}))
+            line = "defense: Hold is used up after Level 5; check"
+            self.assertEqual(cd.health_problems([(None, line)], TODAY, CONFIG)[0]["step"], "Chess King defense used up")
+        self.assertIsNone(cd.defense_range(item("level", title), CONFIG))
+        self.assertFalse(cd.is_mate_defense(solve(1, 1, course=706)))
+
+    def test_new_course_warnings_follow_warn_and_disappear(self):
+        lines = [(None, "ck-fort: not read (offline)"), (None, "ck-shield: not read (offline)")]
+        with mock.patch.dict(courses.COURSES, PRACTICE_COURSES):
+            self.assertEqual(cd.health_problems(lines, TODAY, CONFIG), [
+                dict(step="Chess King course 702", fix="The next close will retry Build a Fort (offline)", line=lines[0][1])
+            ])
+        self.assertEqual(cd.health_problems(lines, TODAY, CONFIG), [])
+
+    def test_btt_failed_first_read_holds_items_then_absorbs_misses_and_credits_fresh(self):
+        lessons = {key: {} for key in ect_counts()}
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": lessons})
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"99/3": [11, 12]}, "attempts": []})
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        past, future = item("past", title, notes=notes), item("future", title, TODAY, notes=notes)
+        self.fake.rows.extend([past.copy(), future.copy(), item("other", "Chess King: Attack 2 tasks")])
+        miss = solve(11, 0.5, course=99, lesson=3, task={"fen": MADE_UP_FEN, "line": ["Rd8#"]})
+        self.assertEqual(cd.snippet_known({"lessons": lessons}), {})
+        self.apply(dict(ck_result([miss, solve(11, 1, course=24)]), btt=btt_counts(2)))
+        self.assertIn("ck-btt: not read (incomplete course 99 solves)", self.logged)
+        self.assertTrue(any(line.startswith("ck: 1 past item(s) checked (1 partial)") for line in self.logged))
+        self.assertIn(past, self.fake.rows)
+        self.assertIn(future, self.fake.rows)
+        self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["seen"]["99/3"], [11, 12])
+        self.assertFalse(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 99))
+        self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, None), [])
+        self.apply(dict(ck_result([miss, solve(15, 1, course=26, lesson=3)], {"99/3": "Volume 1"}),
+                        btt=btt_counts(1), allAttack=ect_counts(1)))
+        self.assertEqual(self.logged.count("ck-btt: absorbed 1 baseline solve(s)"), 1)
+        self.assertIn(past, self.fake.rows)
+        self.assertIn(future, self.fake.rows)
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+        self.assertEqual([a["course"] for a in tracker["attempts"]], [24, 26])
+        saved, = cd.load_json(cd.CK_MISSES_PATH, None)
+        self.assertEqual((saved["id"], saved["theme"]), ("ck-99-11", "Volume 1"))
+        self.assertEqual(cd.course_lessons(tracker["seen"], 99), {**dict.fromkeys(btt_counts(), []), "99/3": [11]})
+        self.assertFalse(any("first-try clean" in line for line in self.logged))
+        self.assertFalse(any("BTT 1" in title for _, title, _ in self.fake.added))
+        fresh = [solve(n, 1, course=99, lesson=3) for n in range(12, 22)]
+        self.apply(dict(ck_result(fresh), btt=btt_counts(11), allAttackError="offline"))
+        self.assertIn("ck-attack: not read (offline)", self.logged)
+        self.assertIn("ck-btt: 12/1 first-try clean 100% (10/10)", self.logged)
+        self.assertTrue(next(row for row in self.fake.rows if row["id"] == "past")["completed"])
+
+    def test_btt_round_carries_during_ect_failure_or_baseline(self):
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        btt = item("btt", title, notes=notes)
+        ect = item("ect", PlannedRounds.ALL, notes=PlannedRounds.ALL_INSTRUCTION)
+        state = cd.load_json(cd.STATE_PATH, None)
+        for error in ("offline", None):
+            with self.subTest(allAttackError=error):
+                cd.save_json(cd.STATE_PATH, state)
+                cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys(btt_counts(), {})})
+                self.fake.rows = [btt.copy(), ect.copy()]
+                self.apply(dict(ck_result([]), allAttackError=error))
+                self.assertIn(ect, self.fake.rows)
+                self.assertNotIn(btt, self.fake.rows)
+                carried, = cd.load_json(cd.STATE_PATH, None)["carry"]["ck"]
+                self.assertEqual(carried["name"], title)
+
+    def test_btt_empty_baseline_then_credit_during_ect_baseline(self):
+        self.apply(dict(ck_result([]), allAttackError="timeout"))
+        self.assertIn("ck-btt: absorbed 0 baseline solve(s)", self.logged)
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+        self.assertEqual(cd.course_lessons(snapshot["lessons"], 99), dict.fromkeys(btt_counts(), {}))
+        self.assertFalse(cd.course_lessons(snapshot["lessons"], 26))
+        self.apply(dict(ck_result([]), allAttackError="timeout"))
+        self.assertEqual(self.logged.count("ck-btt: absorbed 0 baseline solve(s)"), 1)
+        self.assertFalse(any("first-try clean" in line for line in self.logged))
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"26/3": [7], "99/3": []}, "attempts": []})
+        self.assertEqual(cd.snippet_known(snapshot), {"99/3": []})
+        self.apply(dict(ck_result([solve(7, 1, course=c, lesson=3) for c in (26, 99)]),
+                        allAttack=ect_counts(1), btt=btt_counts(1)))
+        self.assertIn("ck-attack: absorbed 1 baseline solve(s)", self.logged)
+        attempt, = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual((attempt["course"], attempt["task_id"], attempt["family"]), (99, 7, "attack_btt1"))
+
+    def test_btt_and_ect_baselines_replace_stale_keys_then_credit(self):
+        lessons = dict.fromkeys([*btt_counts(), "99/7", *ect_counts(), "26/1"], {})
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": lessons})
+        rounds = []
+        for course in (99, 26):
+            title, notes = cd.course_round(None, CONFIG, 1, course=course)
+            rounds.append(item(str(course), title, notes=notes))
+        self.fake.rows.extend(rounds)
+        self.apply(ck_result([]))
+        self.assertIn("ck-btt: absorbed 0 baseline solve(s)", self.logged)
+        self.assertIn("ck-attack: absorbed 0 baseline solve(s)", self.logged)
+        lessons = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]
+        for course, keys in ((99, set(btt_counts())), (26, set(ect_counts()))):
+            with self.subTest(course=course):
+                self.assertEqual(set(cd.course_lessons(lessons, course)), keys)
+        self.assertFalse(any(row["completed"] for row in rounds))
+        self.apply(dict(ck_result([solve(7, 1, course=c, lesson=3) for c in (26, 99)]),
+                        allAttack=ect_counts(1), btt=btt_counts(1)))
+        self.assertTrue(all(row["completed"] for row in rounds))
+
+    def test_btt_bad_reads_preserve_seen_snapshot_and_hand_tick(self):
+        lessons = {key: {} for key in btt_counts()}
+        lessons["99/3"] = {"5": 1}
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": lessons})
+        attempts = [dict(day=str(DAY), course=99, task_id=5, progress=1)]
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"99/3": [5, 6]}, "attempts": attempts})
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        row = item("ticked", title, notes=notes, completed=True)
+        self.fake.rows.append(row.copy())
+        wrong = btt_counts(2)
+        wrong["99/32"] = wrong.pop("99/33")
+        one = solve(7, 1, course=99, lesson=3)
+        for counts, solves, reason in ((wrong, [], "incomplete course 99 readout"),
+                                       ({"99/3": 2}, [], "incomplete course 99 readout"),
+                                       ({**btt_counts(2), "26/2": 0}, [], "incomplete course 99 readout"),
+                                       (btt_counts(2), [dict(one, lesson=35)], "incomplete course 99 solves"),
+                                       (btt_counts(3), [one, one], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, progress=0.69)], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, points="bad")], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, task="bad")], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, lesson="3")], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, progress="bad")], "invalid course 99 solves"),
+                                       (btt_counts(3), [dict(one, lesson=17)], "incomplete course 99 solves")):
+            with self.subTest(reason=reason):
+                self.logged.clear()
+                self.apply(dict(ck_result(solves), btt=counts))
+                self.assertIn(f"ck-btt: not read ({reason})", self.logged)
+                self.assertFalse(any("first-try clean" in line for line in self.logged))
+                self.assertIn(row, self.fake.rows)
+                tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+                self.assertEqual(cd.course_lessons(tracker["seen"], 99), {"99/3": [5, 6]})
+                self.assertEqual(tracker["attempts"], attempts)
+                self.assertEqual(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 99), lessons)
+
+    def test_btt_full_baseline_misses_and_incomplete_retry(self):
+        path = self.path("btt-full.json")
+        args = argparse.Namespace(json=path)
+        lessons = {key: {} for key in btt_counts()}
+        lessons["99/15"] = {"17": 0.5}
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"24/7": [4]}, "attempts": []})
+        result = dict(ok=True, full=True, at=ck_result([])["at"], lessons=lessons)
+        cd.save_json(path, result)
+        cd.save_snapshot(args)
+        cd.save_snapshot(args)
+        self.assertEqual(self.logged.count("ck-btt: absorbed 1 baseline solve(s)"), 1)
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+        self.assertEqual(tracker["seen"]["99/15"], [17])
+        self.assertEqual(tracker["attempts"], [])
+        for fields, error in (({"lessons": {"99/3": {}}}, "incomplete course 99 snapshot"),
+                              ({"lessons": {}, "bttError": "offline"}, "offline")):
+            cd.save_json(path, dict(result, **fields))
+            cd.save_snapshot(args)
+            self.assertIn(f"ck-btt: not read ({error})", self.logged)
+            self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None), tracker)
+            self.assertEqual(cd.pending_misses(cd.load_json(cd.CK_SNAPSHOT_PATH, None), []), [[99, 15, 17]])
+
+    def test_btt_diagnostic_mixed_courses_extras_morning_and_replay(self):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {key: {} for key in {**ect_counts(), **btt_counts()}}})
+        title, notes = cd.course_round(None, CONFIG, 8, course=99, diagnostic=True)
+        btt = item("diag", title, notes=notes)
+        ect = item("ect", PlannedRounds.ALL, notes=PlannedRounds.ALL_INSTRUCTION)
+        old = item("old", "Chess King: Attack 10 tasks", notes="Difficulty 30~40")
+        self.fake.rows.extend([old, btt, ect])
+        solves = [dict(solve(n, 0.7 if c == 99 and n < 2 else 1, course=c, lesson=3), points=60 + n)
+                  for n in range(10) for c in (24, 99, 26)]
+        result = dict(ck_result(solves), btt=btt_counts(10), allAttack=ect_counts(10))
+        for _ in range(2):
+            self.logged.clear()
+            self.apply(result)
+            self.assertTrue(old["completed"] and btt["completed"] and ect["completed"])
+            self.assertEqual(self.logged.count("ck-btt: 12/1 first-try clean 80% (8/10)"), 1)
+            extra, = [r for r in self.fake.rows if r["title"] == "Chess King: Attack BTT 1 2 tasks (all topics)"]
+            self.assertTrue(extra["completed"])
+            self.assertIn("[Result · 12/1 done]", extra["notes"])
+            self.assertNotIn("difficulty", extra["notes"].lower())
+            self.assertEqual(extra["notes"].splitlines()[0], cd.course_round(None, CONFIG, 2, course=99)[1])
+            attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+            self.assertEqual(len(attempts), 30)
+            self.assertEqual([(a["item_id"], a["family"], a["band"], a["points"]) for a in attempts if a["course"] == 99],
+                             [("diag" if n < 8 else extra["id"], "attack_btt1", None, 60 + n) for n in range(10)])
+            self.assertEqual([(a["item_id"], a.get("family"), a["band"]) for a in attempts if a["course"] != 99],
+                             [("old", None, [30, 40]), ("ect", "attack_all", [50, 70])] * 10)
+
+    def test_btt_morning_excludes_course_26_attempts(self):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys([*btt_counts(), *ect_counts()], {})})
+        attempts = [dict(day=str(DAY), course=course, task_id=n, progress=0.7 if n == 0 else 1)
+                    for n, course in enumerate((99, 99, 26, 26, 26))]
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {}, "attempts": attempts})
+        self.apply(ck_result([]))
+        self.assertIn("ck-btt: 12/1 first-try clean 50% (1/2)", self.logged)
+
+    def test_btt_uncredited_solve_is_not_tagged_as_an_attack_round(self):
+        tracker = {"seen": {}, "attempts": []}
+        result = ck_result([solve(11, 1, course=99, lesson=3)])
+        cd.track_ck(result, tracker, [], {"lessons": {"99/3": {"11": 1}}}, DAY, credits={}, config=CONFIG)
+        attempt, = tracker["attempts"]
+        self.assertNotIn("family", attempt)
+        self.assertIsNone(attempt["item_id"])
+
+    def test_btt_hand_tick_takes_solves_before_planned_round(self):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys(btt_counts(), {})})
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        ticked = item("ticked", title, completed=True, notes=notes)
+        self.fake.rows.extend([item("due", title, notes=notes), ticked])
+        self.apply(dict(ck_result([solve(10, 1, course=99, lesson=3)]), btt=btt_counts(1)))
+        self.assertIn(cd.BY_HAND_MARK, ticked["notes"])
+        self.assertIn("clean 1/1", ticked["notes"])
+        attempt, = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual((attempt["item_id"], attempt["family"]), ("ticked", "attack_btt1"))
+
+    CTB = "Chess King: Chess Tactics for Beginners, {}, {} tasks"
+
+    def seed(self, *extra):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys([*ect_counts(), *btt_counts(), *extra], {})})
+
+    def ctb_attempts(self):
+        return [a for a in cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"] if a["course"] == 8]
+
+    def test_ctb_first_read_absorbs_by_chapter_then_credits_fresh_solves(self):
+        self.seed()
+        past = item("past", self.CTB.format("Mate in 2", 10))
+        future = item("future", self.CTB.format("Mate in 2", 10), TODAY)
+        self.fake.rows.extend([past.copy(), future.copy()])
+        self.apply(ctb_result(ctb_solves(17, 12, progress=0.5) + ctb_solves(5, 2, first=30) + ctb_solves(27, 1, first=40)))
+        self.assertIn("ck-ctb: absorbed 15 baseline solve(s): Mate in 1 2/150 · Winning material 0/419 · Draw 0/58 · "
+                      "Mate in 2 12/181 · Sacrifice material 0/117 · How to proceed? 1/343", self.logged)
+        self.assertIn(past, self.fake.rows)
+        self.assertIn(future, self.fake.rows)
+        self.assertEqual((self.ctb_attempts(), cd.load_json(cd.CK_MISSES_PATH, None)), ([], []))
+        seen = cd.course_lessons(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["seen"], 8)
+        self.assertEqual(seen, dict.fromkeys(ctb_counts(), []) | {"8/17": [*range(1, 13)], "8/5": [30, 31], "8/27": [40]})
+        self.assertFalse(any("first-try" in line or "extra round" in line for line in self.logged))
+        self.logged.clear()
+        self.apply(ctb_result(ctb_solves(17, 10, first=50), *[17] * 12, 5, 5, 27))
+        self.assertFalse(any(line.startswith("ck-ctb: absorbed") for line in self.logged))
+        self.assertTrue(next(row for row in self.fake.rows if row["id"] == "past")["completed"])
+        self.assertEqual([(a["item_id"], a["family"], a["band"], a["points"], a["lesson"]) for a in self.ctb_attempts()],
+                         [("past", "attack_ctb", None, 40, 17)] * 10)
+
+    def test_ctb_rounds_extras_and_morning_lines_by_chapter(self):
+        self.seed(*ctb_counts())
+        title, notes = cd.course_round(None, CONFIG, 2, course=99)
+        ctb = item("ctb", self.CTB.format("Mate in 2", 8), notes="steps")
+        btt = item("btt", title, notes=notes)
+        ect = item("ect", PlannedRounds.ALL, notes=PlannedRounds.ALL_INSTRUCTION)
+        generic = item("any", "Chess King 10 tasks ①")
+        self.fake.rows.extend([ect, btt, ctb, generic])
+        solves = (ctb_solves(27, 3) + ctb_solves(18, 9, first=11) + ctb_solves(21, 1, first=20, progress=0.8)
+                  + [solve(n, 1, course=99, lesson=3) for n in (1, 2)] + [solve(n, 1, course=26, lesson=3) for n in range(1, 11)])
+        result = dict(ctb_result(solves), btt=btt_counts(2), allAttack=ect_counts(10))
+        for _ in range(2):
+            self.logged.clear()
+            self.apply(result)
+            self.assertEqual([row["completed"] for row in (ect, btt, ctb, generic)], [True, True, True, False])
+            self.assertEqual([line for line in self.logged if "first-try" in line],
+                             ["ck-btt: 12/1 first-try clean 100% (2/2)", "ck-ctb: 12/1 Mate in 2 first-try clean 90% (9/10)",
+                              "ck-ctb: 12/1 How to proceed? first-try clean 100% (3/3)"])
+            extras = [row for row in self.fake.rows if row["title"].startswith("Chess King: Chess Tactics") and row is not ctb]
+            self.assertEqual([(row["title"], row["completed"]) for row in extras],
+                             [(self.CTB.format("Mate in 2", 2), True), (self.CTB.format("How to proceed?", 3), True)])
+            ids = ["ctb"] * 8 + [extras[0]["id"]] * 2
+            self.assertEqual([(a["item_id"], a["family"], a["band"], a["points"]) for a in self.ctb_attempts()],
+                             [(row_id, "attack_ctb", None, 40) for row_id in [extras[1]["id"]] * 3 + ids])
+
+    def test_ctb_failed_read_holds_rows_and_what_was_seen(self):
+        self.seed()
+        lessons = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"] | dict.fromkeys(ctb_counts(), {}) | {"8/17": {"1": 1}}
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": lessons})
+        credited = [dict(day=str(DAY), course=8, lesson=17, task_id=n, progress=1 if n == 1 else 0.5) for n in (1, 2)]
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": cd.lesson_ids(lessons), "attempts": credited})
+        rows = [item("past", self.CTB.format("Mate in 2", 10)), item("ahead", self.CTB.format("Mate in 2", 10), TODAY),
+                item("ticked", self.CTB.format("Mate in 2", 10), completed=True)]
+        self.fake.rows.extend(row.copy() for row in rows)
+        good = ctb_result(ctb_solves(17, 1, first=2), 17)
+        miss = dict(good["new"][0], progress=0.5)
+        for fields, reason in (({"ctbError": "offline"}, "offline"), ({"ctb": None}, "incomplete course 8 readout"),
+                               ({"ctb": {"8/17": 2}}, "incomplete course 8 readout"),
+                               ({"ctbTotals": None}, "incomplete course 8 readout"),
+                               ({"ctbTotals": {"8/17": 49}}, "incomplete course 8 readout"),
+                               ({"ctbTotals": good["ctbTotals"] | {"8/17": "49"}}, "incomplete course 8 readout"),
+                               ({"new": []}, "incomplete course 8 solves"),
+                               ({"new": [dict(good["new"][0], lesson=16)]}, "incomplete course 8 solves"),
+                               ({"new": [miss]}, "invalid course 8 solves")):
+            with self.subTest(fields=fields):
+                self.logged.clear()
+                self.apply(dict(good, **fields))
+                self.assertIn(f"ck-ctb: not read ({reason})", self.logged)
+                # These two were credited during the day, so the morning still gets its line.
+                self.assertIn("ck-ctb: 12/1 Mate in 2 first-try clean 50% (1/2)", self.logged)
+                self.assertEqual([row for row in self.fake.rows if row["id"] in ("past", "ahead", "ticked")], rows)
+                self.assertEqual(self.ctb_attempts(), credited)
+                tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+                self.assertEqual(cd.course_lessons(tracker["seen"], 8), dict.fromkeys(ctb_counts(), []) | {"8/17": [1]})
+                self.assertEqual(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 8),
+                                 cd.course_lessons(lessons, 8))
+
+    def test_ctb_not_asked_leaves_no_trace(self):
+        row = item("late", self.CTB.format("Mate in 2", 10), completed=True)
+        ect = item("ect", PlannedRounds.ALL, notes=PlannedRounds.ALL_INSTRUCTION)
+        for seeded in (False, True):
+            with self.subTest(seeded=seeded):
+                self.seed(*(ctb_counts() if seeded else ()))
+                before = cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 8)
+                self.fake.rows = [row.copy(), dict(ect)]
+                self.logged.clear()
+                self.apply(dict(ck_result([solve(n, 1, course=26, lesson=3) for n in range(1, 11)]), allAttack=ect_counts(10)))
+                self.assertFalse(any("ck-ctb" in line for line in self.logged))
+                self.assertIn(row, self.fake.rows)
+                self.assertTrue(self.fake.rows[1]["completed"])
+                self.assertEqual(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 8), before)
+                self.assertEqual(cd.course_lessons(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["seen"], 8), dict.fromkeys(before, []))
+                Path(cd.CK_ATTEMPTS_PATH).unlink()
+
+    def test_ctb_and_the_other_attack_courses_fail_apart(self):
+        self.seed(*ctb_counts())
+        ctb = item("ctb", self.CTB.format("Draw", 1))
+        self.fake.rows.append(ctb)
+        self.apply(dict(ctb_result(ctb_solves(14, 1)), allAttackError="offline", bttError="offline"))
+        self.assertTrue(ctb["completed"])
+        self.assertIn("ck-attack: not read (offline)", self.logged)
+        self.assertIn("ck-btt: not read (offline)", self.logged)
+        self.assertIn("ck-ctb: 12/1 Draw first-try clean 100% (1/1)", self.logged)
+
+    def test_ctb_full_baseline_and_incomplete_retry(self):
+        path = self.path("full.json")
+        args = argparse.Namespace(json=path)
+        cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"24/7": [4]}, "attempts": []})
+        full = dict(ok=True, full=True, at=ck_result([])["at"])
+        lessons = dict.fromkeys(ctb_counts(), {}) | {"8/17": {"5": 0.5}}
+        # A full read that did not ask for course 8 says nothing about it.
+        cd.save_json(path, dict(full, lessons={"24/7": {"4": 1}}))
+        cd.save_snapshot(args)
+        self.assertFalse(any("ck-ctb" in line for line in self.logged))
+        cd.save_json(path, dict(full, lessons=lessons, ctbError=None, ctbTotals=ctb_result([])["ctbTotals"]))
+        cd.save_snapshot(args)
+        cd.save_snapshot(args)
+        self.assertEqual([line for line in self.logged if "ck-ctb" in line],
+                         ["ck-ctb: absorbed 1 baseline solve(s): Mate in 1 0/150 · Winning material 0/419 · Draw 0/58 · "
+                          "Mate in 2 1/181 · Sacrifice material 0/117 · How to proceed? 0/343"])
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+        self.assertEqual((tracker["seen"]["8/17"], tracker["attempts"]), ([5], []))
+        for fields, error in (({"lessons": {"8/3": {}}}, "incomplete course 8 snapshot"), ({"lessons": {}, "ctbError": "offline"}, "offline"),
+                              ({"lessons": lessons | {"8/3": {"1": 1}}}, "incomplete course 8 snapshot")):
+            self.logged.clear()
+            cd.save_json(path, dict(full, **fields))
+            cd.save_snapshot(args)
+            self.assertIn(f"ck-ctb: not read ({error})", self.logged)
+            self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], lessons)
+            self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None), tracker)
+
+    def test_prepare_asks_for_course_8_only_for_an_open_or_fresh_row(self):
+        title = self.CTB.format("Mate in 2", 10)
+        today = datetime.date.today()
+        cd.save_json(cd.STATE_PATH, {"closed_through": str(today - datetime.timedelta(days=1)), "carry": {}})
+        asked = {"course": 8, "kind": "chapters", "root": 1, "skip": [], "field": "ctb", "strict": True,
+                 "chapters": [2, 9, 14, 15, 22, 27], "lessons": 22, "first": 3, "last": 27}
+        done = "steps\n\n[Result · 12/1 auto-checked]\nclean 10/10"
+        for case, days, fields, expected in (
+            ("open today", 0, {}, True), ("open ahead", 5, {}, True), ("open past", -30, {}, True),
+            ("fresh tick", -3, {"completed": True}, True), ("old tick", -15, {"completed": True}, False),
+            ("closed with its result", -1, {"completed": True, "notes": done}, False),
+            ("day not closed yet", 0, {"completed": True, "notes": done}, True),
+            ("no day", None, {}, False),
+            ("other chapter name", 0, {"title": self.CTB.format("Mate in 3", 10)}, False),
+            ("ECT 2 round", 0, {"title": PlannedRounds.ALL, "notes": PlannedRounds.ALL_INSTRUCTION}, False),
+        ):
+            row = dict(item("row", title), **fields)
+            row["day"] = None if days is None else today + datetime.timedelta(days=days)
+            with self.subTest(case=case):
+                snippet = cd.prepare(argparse.Namespace(full=False, misses=False), items=[row], write=False)
+                self.assertEqual(snippet_pages(snippet).get(8), asked if expected else None)
+        Path(cd.STATE_PATH).unlink()
+        row.update(title=title, completed=True, notes=done, day=today - datetime.timedelta(days=1))
+        self.assertEqual(snippet_pages(cd.prepare(argparse.Namespace(full=False, misses=False), items=[row], write=False))[8], asked)
+        self.assertNotIn(8, snippet_pages(cd.prepare(argparse.Namespace(full=False, misses=False), items=[], write=False)))
+
+    def test_the_switch_asks_for_course_8_until_its_counts_are_there(self):
+        # After the switch is turned on nobody has a round of course 8 yet, so the night itself asks once for its counts.
+        counts = {"attack_ctb": dict(at="2026-12-01T18:12:00.000Z", day="2026-12-02", new={"15": 181})}
+        for plan, pool, nightly, expected in (
+            ({}, {}, True, False), ({"course_8_after_ect_2": False}, {}, True, False),
+            ({"course_8_after_ect_2": True}, {}, True, True), ({"course_8_after_ect_2": True}, None, True, True),
+            ({"course_8_after_ect_2": True}, {}, False, False), ({"course_8_after_ect_2": True}, counts, True, False),
+        ):
+            with self.subTest(plan=plan, pool=pool, nightly=nightly):
+                cd.save_json(cd.PLAN_PATH, dict(PLAN, **plan))
+                cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {}, "pool": pool})
+                snippet = cd.prepare(argparse.Namespace(full=False, misses=False), items=[], write=False, count_pools=nightly)
+                self.assertEqual(8 in snippet_pages(snippet), expected)
+
+    def test_ctb_new_tasks_by_chapter_stay_until_the_next_good_read(self):
+        self.seed()
+        good = ctb_result(ctb_solves(17, 12) + ctb_solves(5, 2, first=30) + ctb_solves(27, 1, first=40))
+        kept = {"at": good["at"], "day": "2026-12-02", "new": {"2": 148, "9": 419, "14": 58, "15": 169, "22": 117, "27": 342}}
+        self.apply(good)
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_ctb"], kept)
+        more = ctb_result(ctb_solves(17, 1, first=50), *[17] * 12, 5, 5, 27)
+        later = dict(more, at="2026-12-01T18:13:00.000Z")
+        for name, result in (("not asked", ck_result([])), ("failed", dict(later, ctb=None, ctbTotals=None, ctbError="offline")),
+                             ("failed after the tree", dict(later, ctb=None, ctbError="task list missing: 8/17")),
+                             ("no totals", dict(later, ctbTotals=None)), ("one solve missing", dict(later, new=[])),
+                             ("no pools", dict(later, new=[], poolsSkipped=True))):
+            with self.subTest(name):
+                self.apply(result)
+                self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_ctb"], kept)
+        self.apply(later)
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_ctb"],
+                         dict(kept, at=later["at"], new=dict(kept["new"], **{"15": 168})))
+
+    def test_prepare_misses_can_fetch_course_8(self):
+        self.seed()
+        lessons = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"] | dict.fromkeys(ctb_counts(), {}) | {"8/17": {"5": 0.5}}
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": lessons})
+        path = Path(self.path("misses.js"))
+        with mock.patch.object(cd, "CK_MISSES_SNIPPET_PATH", path):
+            cd.prepare(argparse.Namespace(full=False, misses=True, limit=10))
+        self.assertIn("const MISSES = [[8, 17, 5]];", path.read_text())
+        self.assertIn(8, snippet_pages(path.read_text()))
+
     def check_course_26_hold(self, result, baseline=False):
         if not baseline:
             cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {key: {} for key in ect_counts()}})
@@ -3527,7 +4788,7 @@ class RoundAttemptTest(FakeCloseTestCase):
         self.assertIn("ck-attack: absorbed 1 baseline solve(s)", self.logged)
         self.assertFalse(any("extra round(s)" in line for line in self.logged))
         self.assertFalse(any(title.startswith("Chess King: Attack") for _, title, _ in self.fake.added))
-        self.assertFalse(any(row["completed"] and cd.is_all_attack(row, CONFIG) for row in self.fake.rows))
+        self.assertFalse(any(row["completed"] and cd.round_course(row, CONFIG) == 26 for row in self.fake.rows))
         self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]["26/3"], {"11": 1})
 
     def test_malformed_course_26_readouts_hold_rounds_without_seeding(self):
@@ -3554,8 +4815,8 @@ class RoundAttemptTest(FakeCloseTestCase):
                 self.assertIn(future, self.fake.rows)
                 tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
                 self.assertEqual(tracker["attempts"], [])
-                self.assertFalse(cd.all_attack_lessons(tracker["seen"]))
-                self.assertFalse(cd.all_attack_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]))
+                self.assertFalse(cd.course_lessons(tracker["seen"], 26))
+                self.assertFalse(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 26))
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_course_26_solved_count_mismatch_holds_rounds_and_blocks_full_baseline(self):
@@ -3580,10 +4841,10 @@ class RoundAttemptTest(FakeCloseTestCase):
                 self.assertIn("ck-attack: not read (incomplete task list: 26/3)", self.logged)
                 self.assertIn(past, self.fake.rows)
                 self.assertIn(future, self.fake.rows)
-                self.assertFalse(cd.all_attack_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]))
+                self.assertFalse(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 26))
                 tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, {"attempts": [], "seen": {}})
                 self.assertFalse(any(a["course"] == 26 for a in tracker["attempts"]))
-                self.assertFalse(cd.all_attack_lessons(tracker["seen"]))
+                self.assertFalse(cd.course_lessons(tracker["seen"], 26))
 
     @unittest.skipUnless(NODE, "node is not installed")
     def test_course_26_budget_stop_then_retry_credits_and_checkpoints_once(self):
@@ -3598,9 +4859,9 @@ class RoundAttemptTest(FakeCloseTestCase):
         self.apply(dict(result, at=ck_result([])["at"]))
         snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
         self.assertEqual(snapshot["pool"]["new"], {"10": 1, "30": 2, "40": 1})
-        self.assertEqual(cd.all_attack_lessons(snapshot["lessons"]), lessons)
+        self.assertEqual(cd.course_lessons(snapshot["lessons"], 26), lessons)
         tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
-        self.assertEqual(cd.all_attack_lessons(tracker["seen"]), cd.lesson_ids(lessons))
+        self.assertEqual(cd.course_lessons(tracker["seen"], 26), cd.lesson_ids(lessons))
         self.assertFalse(any(a["course"] == 26 for a in tracker["attempts"]))
         self.assertEqual(row["title"], PlannedRounds.ALL)
         result, _ = browser.attack_page(fixture, {})
@@ -3609,8 +4870,8 @@ class RoundAttemptTest(FakeCloseTestCase):
         self.assertEqual([(a["task_id"], a["item_id"]) for a in tracker["attempts"] if a["course"] == 26],
                          [(21, "ect"), (970302, "ect")])
         lessons.update({"26/2": {"21": 1}, "26/3": {"970302": 0.5}})
-        self.assertEqual(cd.all_attack_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]), lessons)
-        self.assertEqual(cd.all_attack_lessons(tracker["seen"]), cd.lesson_ids(lessons))
+        self.assertEqual(cd.course_lessons(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"], 26), lessons)
+        self.assertEqual(cd.course_lessons(tracker["seen"], 26), cd.lesson_ids(lessons))
         self.assertEqual(row["title"], "Chess King: Attack ECT 2 8 tasks (left)")
 
     def test_course_26_baseline_retries_keeps_misses_then_credits_by_course(self):
@@ -3632,7 +4893,7 @@ class RoundAttemptTest(FakeCloseTestCase):
         after = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
         self.assertEqual(after["seen"]["26/3"], [11])
         self.assertEqual(after["attempts"], tracker["attempts"])
-        self.assertEqual(json.loads(self.deck.read_text())["id"], "ck-26-11")
+        self.assertEqual([m["id"] for m in cd.load_json(cd.CK_MISSES_PATH, [])], ["ck-26-11"])
         self.assertEqual(row["notes"], PlannedRounds.ALL_INSTRUCTION)
         fresh = dict(miss, id=12)
         self.apply(dict(ck_result([fresh]), allAttack=ect_counts(2), allAttackError="timeout"))
@@ -3764,6 +5025,12 @@ class RoundAttemptTest(FakeCloseTestCase):
 
 
 class AttackPoolTest(FakeCloseTestCase):
+    def test_old_snippet_without_counts_still_reports_missing_counts(self):
+        result = ck_result([])
+        del result["pool"], result["poolError"]
+        self.apply(result)
+        self.assertIn("ck-pool: no New-task counts in the readout (the snippet predates them)", self.logged)
+
     def test_apply_saves_chapter_totals_and_an_older_snippet_keeps_them(self):
         cd.save_json(self.path("plans/2026-12-07.json"), {"chapters": {"80": {"short": "discovered check"}}})
         lessons = {
@@ -3798,6 +5065,87 @@ class AttackPoolTest(FakeCloseTestCase):
         self.assertEqual([line for line in self.logged if line.startswith("ck-pool:")],
                          ["ck-pool: New tasks by difficulty in 5 lesson(s): 30~40 10"])
         self.assertEqual(cd.pool_record(dict(later, pool=None), ZONE, pool), {"attack": pool["attack"]})
+        self.assertEqual(cd.pool_record({"at": later["at"]}, ZONE, pool), {"attack": pool["attack"]})
+
+    def test_apply_clears_defense_and_saves_partial_attack_when_both_counts_fail(self):
+        lessons = {"95": {"chapter": 90, "solved": 0, "total": 3, "new": {"30": 3}}}
+        earlier = dict(ck_result([]), at="2026-12-01T12:00:00+09:00",
+                       pool={"new": {"30": 25}, "lessons": 52, "chapters": {"41": {"30": 25}}},
+                       attackPool={"lessons": lessons})
+        previous = cd.pool_record(earlier, ZONE)
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+        cd.save_json(cd.CK_SNAPSHOT_PATH, dict(snapshot, pool=previous))
+        partial = {"95": dict(lessons["95"], solved=1, new=None),
+                   "96": {"chapter": 90, "solved": 1, "total": 2, "new": {"30": 1}}}
+        result = dict(ck_result([]), pool=None, poolError="pool count stopped after 25 s",
+                      attackPool={"lessons": partial}, attackPoolError="task list unavailable")
+        status = self.apply(result)
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"], {"attack": {
+            "at": result["at"], "day": "2026-12-02", "lessons": partial, "error": "task list unavailable",
+            "chapters": {"90": {"new": {"30": 1}, "lessons": 2, "unscanned": 1}},
+        }})
+        defense = "ck-pool: no New-task counts in the readout (pool count stopped after 25 s)"
+        attack = "ck-pool: no attack counts in the readout (task list unavailable)"
+        self.assertEqual([line for line in self.logged if line.startswith("ck-pool:")], [defense, attack])
+        self.assertEqual([(p["step"], p["line"]) for p in status["problems"]], [
+            ("Chess King mixed pool readout", defense), ("Chess King attack pool readout", attack),
+        ])
+
+    def test_apply_reports_an_attack_error_even_without_an_attack_record(self):
+        result = dict(ck_result([]), attackPoolError="fetchTask timeout 24/95/-1")
+        status = self.apply(result)
+        self.assertNotIn("attack", cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"])
+        line = "ck-pool: no attack counts in the readout (fetchTask timeout 24/95/-1)"
+        self.assertIn(line, self.logged)
+        self.assertEqual([(p["step"], p["line"]) for p in status["problems"]], [("Chess King attack pool readout", line)])
+
+    def test_inventory_close_lines_snapshot_and_separate_caches(self):
+        chapter = {"3": {"chapter": 90, "solved": 1, "total": 2, "new": {"20": 1}}}
+        lessons = {key[3:]: {"chapter": 1, "solved": 1, "total": 1, "new": {}} for key in ect_counts()}
+        lessons["2"].update(total=29, new={"160": 1, "30": 25, "40": 0, "20": 2})
+        lessons["3"].update(total=2, new={"20": 1})
+        result = dict(ck_result([]), attackPool={"lessons": chapter}, allAttackPool={"lessons": lessons},
+                      allAttackPoolError=None)
+        self.apply(result)
+        pool = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]
+        self.assertEqual(pool["attack_all"], {
+            "at": result["at"], "day": str(TODAY), "new": {"160": 1, "30": 25, "40": 0, "20": 3},
+            "lessons": lessons, "unscanned": 0, "error": None,
+        })
+        self.assertEqual(self.logged.count("ck-pool: ECT 2 New 20s 3 · 30s 25 · 160s 1 (64/64 lessons)"), 1)
+        snippet = cd.prepare(argparse.Namespace(full=False, misses=False), items=[], write=False)
+        self.assertEqual(json.dumps(snippet_pages(snippet)[26]["cache"]), json.dumps(lessons))
+        self.assertEqual(json.dumps(snippet_pages(snippet)[24]["cache"]), json.dumps(chapter))
+        self.assertNotIn("countBands", cd.prepare(argparse.Namespace(full=False, misses=False),
+                                                    items=[], write=False, count_pools=False))
+        self.assertEqual(cd.pool_record(ck_result([]), ZONE, pool)["attack_all"], pool["attack_all"])
+        for key in list(lessons)[-13:]:
+            lessons[key]["new"] = None
+        self.apply(result)
+        self.assertIn("ck-pool: ECT 2 New 20s 3 · 30s 25 · 160s 1 (51/64 lessons scanned)", self.logged)
+        inventory = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_all"]
+        self.assertEqual((inventory["lessons"], inventory["new"], inventory["unscanned"]), (lessons, None, 13))
+        self.apply(dict(result, allAttackPoolError="offline"))
+        self.assertIn("ck-pool: ECT 2 not counted (offline)", self.logged)
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_all"], dict(inventory, error="offline"))
+        self.apply(dict(ck_result([]), allAttackPoolError="missing tree"))
+        self.assertIn("ck-pool: ECT 2 not counted (missing tree)", self.logged)
+        failed = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"]["attack_all"]
+        self.assertEqual((failed["new"], failed["unscanned"], failed["lessons"]), (None, 64, lessons))
+        for lesson in lessons.values():
+            lesson["new"] = {}
+        self.assertEqual(cd.pool_record(result, ZONE)["attack_all"]["new"], {})
+        self.apply(result)
+        self.assertIn("ck-pool: ECT 2 New none (64/64 lessons)", self.logged)
+        lessons.pop("2")
+        self.assertIsNone(cd.pool_record(result, ZONE)["attack_all"]["new"])
+
+    def test_inventory_line_with_one_unscanned_lesson(self):
+        lessons = {key[3:]: {"new": {}} for key in ect_counts()}
+        lessons["2"]["new"] = None
+        result = dict(ck_result([]), allAttackPool={"lessons": lessons})
+        self.assertEqual(cd.pool_line(cd.pool_record(result, ZONE), result, course=26),
+                         "ck-pool: ECT 2 New none (63/64 lessons scanned)")
 
     def test_prepare_scans_past_unseeded_course_26_ids_and_preserves_other_seen_ids(self):
         path = Path(self.path("snippet.js"))
@@ -3868,8 +5216,8 @@ class AttackPoolTest(FakeCloseTestCase):
                 cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {}, "pool": pool})
                 cd.prepare(args)
                 snippet = Path(path).read_text(encoding="utf-8")
-                self.assertIn("const ATTACK_CHAPTERS = [69, 90, 109];", snippet)
-                self.assertIn(f"const ATTACK_CACHE = {json.dumps(expected)};", snippet)
+                self.assertEqual(snippet_pages(snippet)[24]["chapters"], [69, 90, 109])
+                self.assertEqual(json.dumps(snippet_pages(snippet)[24]["cache"]), json.dumps(expected))
 
 
 class ReportHealthTest(FakeCloseTestCase):
@@ -3886,50 +5234,6 @@ class ReportHealthTest(FakeCloseTestCase):
     def report(self, *lines, today=TODAY, source="close_day", dry_run=False):
         cd.report_health(today, [(None, line) for line in lines], dry_run, self.plan, CONFIG, source=source)
         return cd.load_json(cd.HEALTH_PATH, None)
-
-    def test_stats_snapshot_fetch_failure_under_14_days_is_only_recorded(self):
-        for age in (1, 7, 13):
-            with self.subTest(age=age):
-                line = f"Stats snapshot: fetch failed (GetOverviewStats http 400), using 2026-12-01.json ({age} days old)"
-                today = datetime.date(2026, 12, 1) + datetime.timedelta(days=age)
-                health = self.report(line, today=today, source="save_stats")
-                self.assertEqual(health["sources"]["save_stats"]["lines"], [line])
-                self.assertEqual(health["problems"], [])
-                self.assertEqual(self.fake.added, [])
-
-    def test_stats_snapshot_fetch_failure_warns_with_the_snapshot_age(self):
-        for age in (14, 15, 100):
-            with self.subTest(age=age):
-                line = f"Stats snapshot: fetch failed (GetOverviewStats http 400), using 2026-12-01.json ({age} days old)"
-                today = datetime.date(2026, 12, 1) + datetime.timedelta(days=age)
-                health = self.report(line, today=today, source="save_stats")
-                self.assertEqual(health["sources"]["save_stats"]["item"], "add")
-                self.assertEqual(self.fake.rows[-1]["title"], "⚠️ Overnight close problem: Stats snapshot")
-                self.assertEqual(self.fake.rows[-1]["notes"], f"[Problem · {cd.day_label(today)}]\n"
-                                 f"· Stats snapshot: not refreshed (GetOverviewStats http 400); still using 2026-12-01.json, {age} days old")
-
-    def test_stats_snapshot_fetch_failure_warns_without_a_snapshot(self):
-        health = self.report("Stats snapshot: fetch failed (challenge), no snapshot found", source="save_stats")
-        self.assertEqual(health["sources"]["save_stats"]["item"], "add")
-        self.assertEqual(self.fake.rows[-1]["title"], "⚠️ Overnight close problem: Stats snapshot")
-        self.assertEqual(self.fake.rows[-1]["notes"], "[Problem · 12/2]\n"
-                         "· Stats snapshot: not refreshed (challenge); no snapshot found")
-
-    def test_stats_snapshot_each_reason_raises_one_problem(self):
-        for reason in ("challenge", "wrong page", "no player id", "GetTacticsStats http 0", "GetOpeningsStats http 503"):
-            with self.subTest(reason=reason):
-                line = f"Stats snapshot: fetch failed ({reason}), using 2026-12-01.json (20 days old)"
-                health = self.report(line, today=datetime.date(2026, 12, 21), source="save_stats")
-                fix = f"not refreshed ({reason}); still using 2026-12-01.json, 20 days old"
-                self.assertEqual(health["problems"], [{"step": "Stats snapshot", "fix": fix, "line": line}])
-                self.assertEqual(health["sources"]["save_stats"]["weekly"], "none")
-        self.assertEqual(len(self.fake.added), 1)
-
-    def test_stats_snapshot_fixes_do_not_mention_sign_in(self):
-        for _, step, fix in cd.HEALTH_RULES:
-            if step == "Stats snapshot":
-                self.assertNotIn("sign", fix.lower())
-                self.assertNotIn("weekly check", fix.lower())
 
     def test_ingest_pause_adds_one_warning_with_resume_command(self):
         line = "ingest: claude-session offset 42 game 900000000042 upsert_games exit 7 paused"
@@ -3952,6 +5256,24 @@ class ReportHealthTest(FakeCloseTestCase):
         self.assertFalse(health["ok"])
         self.assertEqual([title for _, title, _ in self.fake.added], ["⚠️ Overnight close problem: Planner did not settle"])
         self.assertEqual(self.fake.rows[-1]["notes"], "[Problem · 12/2]\n· Planner did not settle: " + fix)
+
+    def test_ambiguous_mate_item_adds_one_warning(self):
+        line = "ck-mate: 12/20(Sun) Mate defense [A -> B] ×10 -> left open (4/10 solved, 7 later)"
+        fix = ("Tick or delete the Mate defense item of 12/20(Sun) by hand (4/10 solved, 7 later): "
+               "the readout can't tell which day the later solves belong to")
+        for _ in range(2):
+            health = self.report(line)
+            self.assertEqual(health["problems"], [{"step": "Chess King mate item", "fix": fix, "line": line}])
+            self.assertFalse(health["ok"])
+            self.assertEqual([title for _, title, _ in self.fake.added], ["⚠️ Overnight close problem: Chess King mate item"])
+            self.assertEqual(self.fake.rows[-1]["notes"], "[Problem · 12/2]\n· Chess King mate item: " + fix)
+
+    def test_mate_item_warning_matches_only_the_full_left_open_line(self):
+        prefix = "ck-mate: 12/20(Sun) Mate defense ×10 -> "
+        line = prefix + "left open (4/10 solved, 7 later)"
+        health = self.report(prefix + "partial (4/10 solved)", prefix + "complete (10/10 solved)",
+                             prefix + "below_threshold (0/10 solved)", "prefix " + line, line + " extra", line)
+        self.assertEqual([p["line"] for p in health["problems"]], [line])
 
     def assert_reband_warning(self, pool, held_rounds):
         detail = f"re-band did not settle for 3 round(s); kept: {held_rounds}"
@@ -4435,7 +5757,7 @@ class ApplyHealthTest(FakeCloseTestCase):
         lines = []
         with cd.ingest_lock() as held, mock.patch.object(cd, "LOCK_TIMEOUT", 0):
             self.assertTrue(held)
-            for writer in ("ck-now", "apply_plan", "plan_week", "save_stats"):
+            for writer in ("ck-now", "apply_plan", "plan_week"):
                 lines.append(f"{writer}: ingest lock held > 12 min (waited 0s), skipped")
                 with cd.ingest_lock(writer) as locked:
                     self.assertFalse(locked)
@@ -4538,97 +5860,126 @@ class ApplyHealthTest(FakeCloseTestCase):
         self.assertTrue(status["ok"])
         self.assertEqual(self.logged[-1], "health: ok")
         attempts = cd.load_json(self.path("ck_attempts.json"), None)
-        self.assertEqual(attempts["seen"], {"98/57": [970301, 970306], **{key: [] for key in ect_counts()}})
+        self.assertEqual(attempts["seen"], {"98/57": [970301, 970306], **{key: [] for key in {**ect_counts(), **btt_counts()}}})
         self.assertEqual([(a["task_id"], a["day"], a["theme"]) for a in attempts["attempts"]], [(970306, "2026-12-01", "Topic C › Level 3")])
 
-    def test_apply_writes_a_card_from_the_newly_tracked_miss(self):
-        self.board.put("deck", [{"id": "external:ck-98-970306"}], {})
+    def test_apply_saves_each_new_miss_and_leaves_the_board_alone(self):
+        # The first miss was already imported with the misses command.
+        saved = {"id": "ck-98-970305"}
+        cd.save_json(cd.CK_MISSES_PATH, [saved])
         task = {"fen": MADE_UP_FEN, "line": ["Rd8#"]}
-        status = self.apply(ck_result([solve(970306, 0.65, task=task)], {"98/57": "Topic C › Level 3"}))
-        self.assertEqual(json.loads(self.deck.read_bytes()), {
-            "id": "ck-98-970306", "label": "Chess King · Topic C › Level 3", "moves": ["Rd8#"], "solve_fen": MADE_UP_FEN,
-        })
-        self.assertIn("ck-deck: 1 written (1 new), 1 on the board", self.logged)
+        solves = [solve(970305, 0.5, task=task), solve(970306, 0.65, task=task)]
+        with self.untouched_board_folder():
+            status = self.apply(ck_result(solves, {"98/57": "Topic C › Level 3"}))
         self.assertTrue(status["ok"])
+        self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, None), [saved, {
+            "id": "ck-98-970306", "course": 98, "lesson": 57, "task_id": 970306, "theme": "Topic C › Level 3", "day": str(DAY),
+            "progress": 0.65, "fen": MADE_UP_FEN, "line": ["Rd8#"], "refutations": [],
+        }])
+        with self.untouched_board_folder(leftover=True):
+            self.apply(dict(ck_result([solve(970307, 0.5, task=task)]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertEqual([(m["id"], m["day"]) for m in cd.load_json(cd.CK_MISSES_PATH, None)[1:]],
+                         [("ck-98-970306", str(DAY)), ("ck-98-970307", str(TODAY))])
+        self.assertEqual(self.board.calls, [])
+        self.assertFalse(any("ck-deck" in line for line in self.logged))
 
-    def test_failed_deck_replace_still_fills_the_horizon_and_adds_a_health_item(self):
+    def test_failed_step_still_saves_the_miss_fills_the_horizon_and_adds_a_health_item(self):
         self.fake.rows = [row for row in self.fake.rows if row["date"] != "2026-12-04"]
-        replace = os.replace
-
-        def fail_deck_replace(src, dst):
-            if dst == cd.EXTERNAL_CARDS_PATH:
-                raise OSError("made-up write failure")
-            return replace(src, dst)
-
         task = {"fen": MADE_UP_FEN, "line": ["Rd8#"]}
-        with mock.patch.object(cd.os, "replace", fail_deck_replace):
-            status = self.apply(ck_result([solve(970306, 0.65, task=task)]))
-        failed = "ck-deck: failed (made-up write failure)"
-        self.assertEqual(self.logged[-3:], [failed, "fill: added 1 items for 2026-12-04",
-                                            "health: 1 problem(s): Chess King deck; warning item add"])
+        status = self.apply(dict(ck_result([solve(970306, 0.65, task=task)]), allAttackError="timeout"))
+        failed = "ck-attack: not read (timeout)"
+        self.assertEqual(self.logged, [
+            "puzzles: 2026-12-01..2026-12-01 checked (no items)",
+            "games: 2026-12-01..2026-12-01 checked, 0 item(s) filled",
+            failed,
+            "ck-btt: absorbed 0 baseline solve(s)",
+            "ck: 0 past item(s) checked (none); 1 new solve(s), 0 in range positions",
+            "ck-pool: New tasks by difficulty in 2 lesson(s): none",
+            "ck: 1 new solve(s) had no item",
+            "ck-log: 1 attempt(s) logged, 1 miss(es) saved",
+            "shift: nothing to move",
+            "deleted: none",
+            "study: nothing new",
+            "fill: added 1 items for 2026-12-04",
+            "health: 1 problem(s): Chess King course 26; warning item add",
+        ])
         self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], "2026-12-01")
         self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, [])[0]["id"], "ck-98-970306")
         self.assertEqual([(day, title) for day, title, _ in self.fake.added],
-                         [("2026-12-04", "Rapid game 1"), ("2026-12-02", "⚠️ Overnight close problem: Chess King deck")])
-        self.assertEqual([(p["step"], p["line"]) for p in status["problems"]], [("Chess King deck", failed)])
-        self.assertIn("rerun ck-deck", self.fake.added[-1][2])
+                         [("2026-12-04", "Rapid game 1"), ("2026-12-02", "⚠️ Overnight close problem: Chess King course 26")])
+        self.assertEqual([(p["step"], p["line"]) for p in status["problems"]], [("Chess King course 26", failed)])
 
-    def test_malformed_deck_is_preserved_while_apply_fills_and_reports_the_problem(self):
-        self.fake.rows = [row for row in self.fake.rows if row["date"] != "2026-12-04"]
-        self.deck.write_bytes(b"not json\n")
-        status = self.apply(ck_result([]))
-        failed = "ck-deck: failed (Expecting value: line 1 column 1 (char 0))"
-        self.assertIn(failed, self.logged)
-        self.assertEqual(self.deck.read_bytes(), b"not json\n")
-        self.assertEqual([(day, title) for day, title, _ in self.fake.added],
-                         [("2026-12-04", "Rapid game 1"), ("2026-12-02", "⚠️ Overnight close problem: Chess King deck")])
-        self.assertEqual([(p["step"], p["line"]) for p in status["problems"]], [("Chess King deck", failed)])
-
-    def test_skipped_readout_rebuilds_from_disk_and_reports_a_missing_board_card(self):
+    def test_skipped_readout_keeps_the_saved_misses_and_leaves_the_board_alone(self):
         cd.save_json(cd.CK_MISSES_PATH, [{"id": "ck-98-970306", "fen": MADE_UP_FEN, "line": ["Rd8#"]}])
-        status = self.apply({"ok": False, "error": "made-up failure"})
-        self.assertEqual(json.loads(self.deck.read_bytes())["id"], "ck-98-970306")
-        missing = "ck-deck: 1 written (1 new), 1 missing on the board: external:ck-98-970306"
-        self.assertIn(missing, self.logged)
-        self.assertIn(("Chess King deck", missing), [(p["step"], p["line"]) for p in status["problems"]])
-        self.assertIn("external:ck-98-970306", self.fake.added[-1][2])
+        before = Path(cd.CK_MISSES_PATH).read_bytes()
+        with self.untouched_board_folder(leftover=True):
+            status = self.apply({"ok": False, "error": "made-up failure"})
+        self.assertEqual(Path(cd.CK_MISSES_PATH).read_bytes(), before)
+        self.assertEqual([p["step"] for p in status["problems"]], ["Chess King readout"])
+        self.assertEqual(self.board.calls, [])
 
     def test_apply_dry_run_previews_the_new_miss_without_saving_it(self):
         task = {"fen": MADE_UP_FEN, "line": ["Rd8#"]}
-        with contextlib.redirect_stdout(io.StringIO()) as output:
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.untouched_board_folder(leftover=True):
             self.apply(ck_result([solve(970306, 0.65, task=task)]), dry_run=True)
-        self.assertIn("ck-deck: would write 1 cards (1 new)", output.getvalue().splitlines())
+        lines = output.getvalue().splitlines()
+        self.assertIn("ck-miss 12/1 ck-98-970306 (0.65)", lines)
+        self.assertIn("ck-log: 1 attempt(s) logged, 1 miss(es) saved", lines)
+        self.assertFalse(any("ck-deck" in line for line in lines))
         self.assertFalse(os.path.exists(cd.CK_MISSES_PATH))
-        self.assertEqual(list(self.deck.parent.iterdir()), [])
         self.assertEqual(self.logged, [])
         self.assertEqual(self.board.calls, [])
 
-    def test_misses_command_writes_the_backfilled_card(self):
+    def test_misses_command_saves_the_backfill_and_leaves_the_board_alone(self):
         result_path = self.path("backfill.json")
-        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {"98/57": {"970301": 0.5}}})
-        cd.save_json(result_path, {"ok": True, "misses": [
-            {"id": 970301, "course": 98, "lesson": 57, "task": {"fen": MADE_UP_FEN, "line": ["Rd8#"]}},
-        ]})
-        self.board.put("deck", [{"id": "external:ck-98-970301"}], {})
-        with mock.patch.object(sys, "argv", ["close_day.py", "misses", result_path]):
-            args = cd.parse_args()
-            cd.COMMANDS[args.command](args)
-        self.assertEqual(self.logged, ["misses: 1 imported, 0 could not be fetched, 1 in ck_misses.json",
-                                       "ck-deck: 1 written (1 new), 1 on the board"])
-        self.assertEqual(json.loads(self.deck.read_bytes()), {
-            "id": "ck-98-970301", "label": "Chess King", "solve_fen": MADE_UP_FEN, "moves": ["Rd8#"],
-        })
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {"98/57": {"970301": 0.5, "970302": 0.25}}})
+        saved = []
+        for task_id, progress, leftover in ((970301, 0.5, False), (970302, 0.25, True)):
+            cd.save_json(result_path, {"ok": True, "misses": [
+                {"id": task_id, "course": 98, "lesson": 57, "task": {"fen": MADE_UP_FEN, "line": ["Rd8#"]}},
+            ]})
+            with mock.patch.object(sys, "argv", ["close_day.py", "misses", result_path]), self.untouched_board_folder(leftover):
+                args = cd.parse_args()
+                cd.COMMANDS[args.command](args)
+            saved.append({"id": f"ck-98-{task_id}", "course": 98, "lesson": 57, "task_id": task_id, "theme": None, "day": None,
+                          "progress": progress, "fen": MADE_UP_FEN, "line": ["Rd8#"], "refutations": []})
+            self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, None), saved)
+        self.assertEqual(self.logged, [f"misses: 1 imported, 0 could not be fetched, {n} in ck_misses.json" for n in (1, 2)])
+        self.assertEqual(self.board.calls, [])
 
-    def test_misses_command_keeps_the_import_and_logs_a_deck_write_failure(self):
+    def test_failed_write_keeps_the_saved_misses_and_a_rerun_saves_the_backfill(self):
         result_path = self.path("backfill.json")
+        cd.save_json(cd.CK_MISSES_PATH, [{"id": "ck-98-970301"}])
+        before = Path(cd.CK_MISSES_PATH).read_bytes()
         cd.save_json(result_path, {"ok": True, "misses": [
             {"id": 970302, "course": 98, "lesson": 57, "task": {"fen": MADE_UP_FEN, "line": ["Rd8#"]}},
         ]})
-        with mock.patch.object(cd, "write_ck_deck", side_effect=OSError("made-up write failure")):
-            cd.import_misses(argparse.Namespace(json=result_path))
-        self.assertEqual(self.logged, ["misses: 1 imported, 0 could not be fetched, 1 in ck_misses.json",
-                                      "ck-deck: failed (made-up write failure)"])
-        self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, [])[0]["id"], "ck-98-970302")
+        with mock.patch.object(os, "replace", side_effect=OSError("made-up write failure")):
+            with self.assertRaisesRegex(OSError, "made-up write failure"):
+                cd.import_misses(argparse.Namespace(json=result_path))
+        self.assertEqual(Path(cd.CK_MISSES_PATH).read_bytes(), before)
+        self.assertEqual(self.logged, [])
+        # The rerun writes over the temporary file that the failed write left.
+        self.assertTrue(os.path.exists(cd.CK_MISSES_PATH + ".tmp"))
+        cd.import_misses(argparse.Namespace(json=result_path))
+        self.assertEqual([m["id"] for m in cd.load_json(cd.CK_MISSES_PATH, None)], ["ck-98-970301", "ck-98-970302"])
+        self.assertEqual(self.logged, ["misses: 1 imported, 0 could not be fetched, 2 in ck_misses.json"])
+        self.assertFalse(os.path.exists(cd.CK_MISSES_PATH + ".tmp"))
+
+    def test_deck_problems_of_an_earlier_close_are_not_carried_on(self):
+        # The close used to write cards for the board. Its lines stay in run.log and in the saved health report.
+        failed = "ck-deck: failed (made-up write failure)"
+        old = {"step": "Chess King deck", "fix": "rerun ck-deck (made-up write failure)", "line": failed}
+        section = {"at": "2026-12-01T03:13:52+09:00", "problems": [old], "item": "add", "weekly": "none", "lines": [failed]}
+        for day, sources in (("2026-12-01", ("close_day", "catchup")), ("2026-12-02", ("close_day",))):
+            with self.subTest(day=day):
+                Path(cd.LOG_PATH).write_text(f"{day} 03:13:52 {failed}\n", encoding="utf-8")
+                cd.save_json(cd.HEALTH_PATH, {"at": section["at"], "today": day, "ok": False, "problems": [old],
+                                              "sources": dict.fromkeys(sources, section)})
+                status = self.apply(ck_result([]))
+                self.assertEqual((status["ok"], status["problems"], set(status["sources"])), (True, [], {"close_day"}))
+                self.assertEqual(self.logged[-1], "health: ok")
+                self.assertEqual(self.fake.added, [])
 
     def test_dry_run_writes_nothing(self):
         self.apply({"ok": False, "error": "fetchTask timeout 98/57/-1"}, dry_run=True)
@@ -4668,6 +6019,8 @@ class ApplyHealthTest(FakeCloseTestCase):
         self.assertIn("ck-pool: New tasks by difficulty in 52 lesson(s): 30~40 25 · 40~50 0", self.logged)
         older = dict(result, pool={"new": {"30": 25}, "lessons": 52})
         self.assertNotIn("chapters", cd.pool_record(older, ZONE, snapshot["pool"]))
+        # The planner reads the pool right after close without checking dates.
+        # A failed count must clear older counts or they would look current.
         status = self.apply(dict(ck_result([]), pool=None, poolError="pool count stopped after 25 s"))
         self.assertIsNone(cd.load_json(self.path("snapshot.json"), None)["pool"])
         self.assertIn("ck-pool: no New-task counts in the readout (pool count stopped after 25 s)", self.logged)
@@ -4680,12 +6033,12 @@ class ApplyHealthTest(FakeCloseTestCase):
                                                         "new": {"30": 25}, "lessons": 52, "chapters": {}})
 
     def test_paused_items_get_no_result_and_raise_no_health_problem(self):
-        threat = {"name": "Threat quiz x10", "body": "@threat_quiz", "category": "puzzles"}
+        safety = {"name": "Safety check x10", "body": "@safety_check", "category": "puzzles"}
         template = [{"name": "Rapid game 1", "body": "@game", "category": "games"}, {"name": "Mistake review", "body": "@mistake_deck", "category": "puzzles"}]
-        cd.save_json(self.path("plan.json"), dict(PLAN, horizon_days=2, templates={"weekday": template, "saturday": template, "sunday": template}, paused_slots=[threat]))
-        notes = "q\n\n[Paused · 12/1] moving to the Chess Coach Board"
+        cd.save_json(self.path("plan.json"), dict(PLAN, horizon_days=2, templates={"weekday": template, "saturday": template, "sunday": template}, paused_slots=[safety]))
+        notes = "s\n\n[Paused · 12/1] moving to the Chess Coach Board"
         self.fake.rows.append(
-            {"id": "p1", "date": "2026-12-01", "completed": True, "title": "Threat quiz x10", "notes": notes, "created": "2026-11-30T00:00:00.000Z", "list": "Puzzles"}
+            {"id": "p1", "date": "2026-12-01", "completed": True, "title": "Safety check x10", "notes": notes, "created": "2026-11-30T00:00:00.000Z", "list": "Puzzles"}
         )
         status = self.apply(ck_result([solve(970306, 1)]))
         paused = next(row for row in self.fake.rows if row["id"] == "p1")
@@ -4839,6 +6192,105 @@ class CKNowTest(DoneAheadCloseTestCase):
     def files(self):
         return {p: p.read_bytes() for p in Path(self.tmp).rglob("*") if p.is_file()}
 
+    def daytime(self, solves, minutes=5, **fields):
+        now = datetime.datetime.fromisoformat("2026-12-01T12:00:00+09:00") + datetime.timedelta(minutes=minutes)
+        result = dict(self.result_fn(solves), at=now.isoformat(), **fields)
+        cd.save_json(self.path_ck, result)
+        cd.apply_ck(argparse.Namespace(ck=self.path_ck, dry_run=False), now, defer_partial=True)
+        return cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+
+    def ticked_round(self, day=DAY):
+        row = dict(item("tick", "Chess King: Mixed defense 10 tasks", day, completed=True),
+                   list="Chess King", completed_at="2026-12-01T03:00:00Z")
+        self.fake.rows.append(row)
+        return row
+
+    def test_recent_tick_keeps_seven_solves_new_then_books_ten_at_once(self):
+        row = self.ticked_round()
+        solves = [solve(n, 1) for n in range(10)]
+        self.assertEqual(self.daytime(solves[:7]), [])
+        self.assertEqual(row["notes"], "link")
+        self.assertNotIn("update", [cmd for cmd, _ in self.fake.commands])
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+        self.assertEqual(cd.fresh_solves(ck_result(solves), cd.known_tasks(snapshot)), solves)
+        self.assertEqual([a["item_id"] for a in self.daytime(solves)], ["tick"] * 10)
+        self.assertEqual(row["notes"].splitlines()[2:4], ["[Result · 12/1 auto-checked]",
+                         "Checked after your tick: 10 of 10 tasks found on the site."])
+
+    def test_seven_solves_after_the_wait(self):
+        row = self.ticked_round()
+        self.assertEqual(len(self.daytime([solve(n, 1) for n in range(7)], 61)), 7)
+        self.assertIn("(ticked by hand)\nChecked after your tick: 7 of 10 tasks found on the site.", row["notes"])
+
+    def test_zero_solves_wait_one_hour(self):
+        row = self.ticked_round()
+        self.assertEqual(self.daytime([], 59), [])
+        self.assertEqual(row["notes"], "link")
+        self.assertEqual(self.daytime([], 60), [])
+        self.assertIn("Checked after your tick: 0 of 10 tasks found on the site.\n" + cd.NOTHING_FOUND, row["notes"])
+
+    def test_two_ticks_only_the_first_round_is_full(self):
+        first = self.ticked_round()
+        second = dict(first, id="second")
+        self.fake.rows.append(second)
+        attempts = self.daytime([solve(n, 1) for n in range(17)])
+        self.assertEqual([a["item_id"] for a in attempts], ["tick"] * 10)
+        self.assertIn("Checked after your tick: 10 of 10", first["notes"])
+        self.assertEqual(second["notes"], "link")
+
+    def test_later_ticked_round_waits_in_place(self):
+        row = self.ticked_round(TODAY)
+        solves = [solve(n, 1) for n in range(7)]
+        self.assertEqual(self.daytime(solves), [])
+        self.assertEqual((row["date"], row["notes"]), (str(TODAY), "link"))
+        self.assertEqual(len(self.daytime(solves, 61)), 7)
+        self.assertEqual(row["date"], str(TODAY))
+        self.assertIn("solved ahead] (ticked by hand)\nChecked after your tick: 7 of 10", row["notes"])
+
+    def test_range_waits_for_all_positions_including_earlier_solves(self):
+        row = self.ticked_round()
+        row["title"] = "Chess King: Defense Level 3 #1~3"
+        tasks = [[1, 970301, True, 1, None], [2, 970302, True, 1, None], [3, 970303, False, 0, None]]
+        ranges = [dict(course=98, lesson=57, tasks=tasks)]
+        self.assertEqual(self.daytime([solve(970302, 1)], ranges=ranges), [])
+        self.assertEqual(row["notes"], "link")
+        tasks[2][2:4] = [True, 1]
+        self.assertEqual(len(self.daytime([solve(970302, 1), solve(970303, 1)], ranges=ranges)), 2)
+        self.assertIn("Checked after your tick: 3 of 3 tasks found on the site.", row["notes"])
+
+    def test_ticked_course_rounds_keep_partial_solves_new(self):
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+        for course, counts in [(26, ect_counts()), (99, btt_counts()), (8, ctb_counts())]:
+            snapshot["lessons"].update({key: {} for key in counts})
+            title, notes = cd.course_round((40, 80) if course == 26 else None, CONFIG, course=course,
+                                           chapter=2 if course == 8 else None)
+            self.ticked_round().update(id=str(course), title=title, notes=notes)
+        cd.save_json(cd.CK_SNAPSHOT_PATH, snapshot)
+        solves = [solve(1, 1, course=c, lesson=3) for c in (26, 99)] + ctb_solves(3, 1)
+        fields = dict(ctb=ctb_counts(3), ctbTotals=ctb_result(solves)["ctbTotals"],
+                      allAttack=ect_counts(1), btt=btt_counts(1))
+        self.assertEqual(self.daytime(solves, **fields), [])
+        self.assertEqual([a["item_id"] for a in self.daytime(solves, 61, **fields)], ["26", "99", "8"])
+
+    def test_ticked_mate_keeps_six_solves_until_the_wait_ends(self):
+        row = self.mate_item(completed=True)
+        row["completed_at"] = "2026-12-01T12:00:00"
+        solves = [solve(i, 1, course=42, lesson=85) for i in range(6)]
+        self.assertEqual(self.daytime(solves), [])
+        self.assertEqual(row["notes"], "link")
+        self.assertEqual(len(self.daytime(solves, 61)), 6)
+        self.assertIn("(ticked by hand)\nChecked after your tick.\n6 solved", row["notes"])
+
+    def test_ck_now_and_night_do_not_wait_for_a_short_tick(self):
+        row = self.ticked_round()
+        self.readout([solve(1, 1)])
+        self.ck_now("12:05")
+        self.assertIn("Checked after your tick: 1 of 10", row["notes"])
+        another = dict(row, id="night", notes="link", completed_at="2026-12-02T02:59:00+09:00")
+        self.fake.rows.append(another)
+        self.close(today=TODAY, solves=[solve(2, 1)])
+        self.assertIn("Checked after your tick: 1 of 10", another["notes"])
+
     def test_mate_solves_are_reserved_from_all_rounds(self):
         rounds = [item("mixed", "Chess King: Mixed defense 10 tasks", completed=True),
                   item("attack", "Chess King: Attack 1 tasks"),
@@ -4867,7 +6319,7 @@ class CKNowTest(DoneAheadCloseTestCase):
                 self.assertIn(f"ck-mate: 12/1 Simple Defense mate ×10 -> untouched ({count}/10 solved)", report)
 
     def test_course_nine_is_lessons_three_to_six_only(self):
-        self.assertEqual(cd.MATE_DEFENSE_LESSONS[9], [3, 4, 5, 6])
+        self.assertEqual(list(courses.courses()[9]["lessons"]), [3, 4, 5, 6])
         for lesson in (7, 8):
             self.assertFalse(cd.is_mate_defense(solve(1, 1, course=9, lesson=lesson)))
 
@@ -4960,6 +6412,51 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.assertTrue(any(line.startswith("ck: 1 past item(s) checked (1 untouched)") for line in self.logged))
         self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"], attempts)
 
+    def test_btt_morning_combines_unique_training_day_scores_across_the_day_start(self):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys(btt_counts(), {})})
+        title, notes = cd.course_round(None, CONFIG, 3, course=99)
+        self.fake.rows.append(item("first", title, notes=notes))
+        for n, at in enumerate((f"{DAY}T12:00", f"{TODAY}T02:58", f"{TODAY}T02:59", f"{TODAY}T03:00"), 1):
+            solve99 = solve(n, 0.99 if n == 1 else 1, course=99, lesson=3)
+            result = dict(ck_result([solve99]), at=at + ":00+09:00", btt=btt_counts(n))
+            cd.save_json(self.path_ck, result)
+            if n == 1:
+                self.ck_now()
+            else:
+                cd.apply_ck(argparse.Namespace(ck=self.path_ck, dry_run=False), datetime.datetime.fromisoformat(result["at"]))
+        self.assertFalse(any("first-try clean" in line for line in self.logged))
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+        self.assertEqual([a["day"] for a in tracker["attempts"]], [str(DAY)] * 3 + [str(TODAY)])
+        tracker["attempts"].append(dict(tracker["attempts"][0], progress=1))
+        cd.save_json(cd.CK_ATTEMPTS_PATH, tracker)
+        self.apply(dict(ck_result([]), btt=btt_counts(4)))
+        self.assertEqual([line for line in self.logged if "first-try clean" in line],
+                         ["ck-btt: 12/1 first-try clean 67% (2/3)"])
+        self.logged.clear()
+        self.apply(dict(ck_result([]), bttError="offline"))
+        self.assertIn("ck-btt: not read (offline)", self.logged)
+        self.assertFalse(any("first-try clean" in line for line in self.logged))
+
+    def test_btt_ck_now_credits_partial_then_ahead_without_morning_line(self):
+        cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": dict.fromkeys(btt_counts(), {})})
+        title, notes = cd.course_round(None, CONFIG, course=99)
+        due = item("due", title, notes=notes)
+        ahead = item("ahead", title, TODAY, notes=notes)
+        self.fake.rows.extend([due, ahead])
+        for first, total in ((1, 7), (8, 20)):
+            solves = [solve(n, 1, course=99, lesson=3) for n in range(first, total + 1)]
+            cd.save_json(self.path_ck, dict(ck_result(solves), at=f"{DAY}T12:00:00+09:00", btt=btt_counts(total)))
+            self.ck_now()
+            if first == 1:
+                self.assertEqual(due["title"], "Chess King: Attack BTT 1 3 tasks (left)")
+                self.assertFalse(ahead["completed"])
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual([(a["item_id"], a["family"]) for a in attempts],
+                         [("due", "attack_btt1")] * 10 + [("ahead", "attack_btt1")] * 10)
+        self.assertTrue(due["completed"] and ahead["completed"])
+        self.assertIn("[Result · 12/1 solved ahead]", ahead["notes"])
+        self.assertFalse(any("first-try clean" in line for line in self.logged))
+
     def test_course_26_tags_partial_finished_and_solved_ahead_rounds(self):
         cd.save_json(cd.CK_SNAPSHOT_PATH, {"lessons": {key: {} for key in ect_counts()}})
         due = dict(item("due", PlannedRounds.ALL, notes=PlannedRounds.ALL_INSTRUCTION), list="Chess King")
@@ -4970,7 +6467,7 @@ class CKNowTest(DoneAheadCloseTestCase):
         cd.save_json(self.path_ck, dict(cd.load_json(self.path_ck, None), allAttack=ect_counts(1)))
         self.ck_now()
         self.assertEqual(due["title"], "Chess King: Attack ECT 2 9 tasks (left)")
-        self.assertTrue(cd.is_all_attack(due, CONFIG))
+        self.assertEqual(cd.round_course(due, CONFIG), 26)
         first, = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
         self.assertEqual((first["item_id"], first["family"]), ("due", "attack_all"))
 
@@ -4997,7 +6494,7 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.assertIn("ck-attack: absorbed 2 baseline solve(s)", self.logged)
         self.assertEqual(cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"], [])
         lessons = cd.load_json(cd.CK_SNAPSHOT_PATH, None)["lessons"]
-        self.assertEqual(cd.all_attack_lessons(lessons), {**dict.fromkeys(counts, {}), "26/3": {"11": 0.8}, "26/2": {"12": 1}})
+        self.assertEqual(cd.course_lessons(lessons, 26), {**dict.fromkeys(counts, {}), "26/3": {"11": 0.8}, "26/2": {"12": 1}})
 
     def test_ck_now_empty_course_26_baseline_then_a_separate_extra(self):
         self.readout([])
@@ -5030,7 +6527,8 @@ class CKNowTest(DoneAheadCloseTestCase):
             for k in range(2)
         ])
 
-    def test_ck_now_replaces_attack_counts_and_keeps_partial_results_on_error(self):
+    def test_ck_now_keeps_both_counts_on_error(self):
+        # Daytime readouts must not wipe the night's counts. The next close refreshes or clears them.
         at = "2026-12-01T12:00:00+09:00"
         previous = {"95": {"chapter": 90, "solved": 0, "total": 3, "new": {"30": 3}}}
         result = dict(ck_result([]), at=at, attackPool={"chapters": [90], "lessons": previous})
@@ -5038,12 +6536,49 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.ck_now()
         lessons = {"95": dict(previous["95"], solved=1, new=None), "96": {"chapter": 90, "solved": 1, "total": 2, "new": {"30": 1}}}
         error = "fetchTask timeout 24/95/-1"
-        cd.save_json(self.path_ck, dict(result, pool=None, poolError="pool count stopped after 25 s",
+        cd.save_json(self.path_ck, dict(result, at="2026-12-01T12:20:00+09:00", pool=None, poolError="pool count stopped after 25 s",
                                        attackPool={"chapters": [90], "lessons": lessons}, attackPoolError=error))
         self.logged.clear()
         self.ck_now()
-        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, {})["pool"], {"attack": {
-            "at": at, "day": "2026-12-01", "lessons": lessons, "error": error,
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, {})["pool"], {
+            "at": at, "day": "2026-12-01", "new": {}, "lessons": 2,
+            "attack": {
+                "at": at, "day": "2026-12-01", "lessons": previous, "error": None,
+                "chapters": {"90": {"new": {"30": 3}, "lessons": 1, "unscanned": 0}},
+            },
+        })
+        self.assertEqual([line for line in self.logged if line.startswith("ck-pool:")], [
+            "ck-pool: New-task count stopped (kept counts from 2026-12-01, pool count stopped after 25 s)",
+            "ck-pool: attack count stopped (kept counts from 2026-12-01, fetchTask timeout 24/95/-1)",
+        ])
+
+    def test_ck_now_keeps_earlier_counts_on_fetch_errors_when_replaying_a_solve(self):
+        earlier = dict(ck_result([]), at="2026-11-30T23:00:00+09:00",
+                       pool={"new": {"30": 25}, "lessons": 52, "chapters": {"15": {}, "41": {"30": 25}}},
+                       attackPool={"lessons": {"95": {"chapter": 90, "solved": 0, "total": 3, "new": {"30": 3}}}})
+        previous = cd.pool_record(earlier, ZONE)
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+        snapshot["lessons"]["42/85"] = {}
+        cd.save_json(cd.CK_SNAPSHOT_PATH, dict(snapshot, pool=previous))
+        result = dict(mate_result([solve(970301, 1)]), at="2026-12-01T12:00:00+09:00", poolError="fetch failed",
+                      attackPool={"lessons": {}}, attackPoolError="task list unavailable")
+        cd.save_json(self.path_ck, result)
+        self.ck_now()
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"], previous)
+        self.assertEqual([line for line in self.logged if line.startswith("ck-pool:")], [
+            "ck-pool: New-task count stopped (kept counts from 2026-11-30, fetch failed)",
+            "ck-pool: attack count stopped (kept counts from 2026-11-30, task list unavailable)",
+        ])
+
+    def test_ck_now_saves_partial_attack_on_error_without_previous_counts(self):
+        lessons = {"95": {"chapter": 90, "solved": 1, "total": 3, "new": None},
+                   "96": {"chapter": 90, "solved": 1, "total": 2, "new": {"30": 1}}}
+        result = dict(ck_result([]), at="2026-12-01T12:00:00+09:00", pool=None, poolError="pool count stopped after 25 s",
+                      attackPool={"lessons": lessons}, attackPoolError="fetchTask timeout 24/95/-1")
+        cd.save_json(self.path_ck, result)
+        self.ck_now()
+        self.assertEqual(cd.load_json(cd.CK_SNAPSHOT_PATH, None)["pool"], {"attack": {
+            "at": result["at"], "day": "2026-12-01", "lessons": lessons, "error": result["attackPoolError"],
             "chapters": {"90": {"new": {"30": 1}, "lessons": 2, "unscanned": 1}},
         }})
         self.assertEqual([line for line in self.logged if line.startswith("ck-pool:")], [
@@ -5092,7 +6627,7 @@ class CKNowTest(DoneAheadCloseTestCase):
         earlier = DAY - datetime.timedelta(days=1)
         self.fake.rows.extend([
             item("old", "Old recap", earlier),
-            dict(item("p", "Threat quiz x10"), list="Puzzles"),
+            dict(item("p", "Safety check x10"), list="Puzzles"),
             dict(item("video", "Video: waiting", earlier), list="Videos"),
             dict(item("lesson", "Lesson: later", TODAY, completed=True), list="Study", completed_at="2026-12-01T11:00:00+09:00"),
             dict(item("open", "Chess King: Attack 3 tasks"), list="Chess King"),
@@ -5118,7 +6653,6 @@ class CKNowTest(DoneAheadCloseTestCase):
         tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
         self.assertEqual([(a["task_id"], a["day"]) for a in tracker["attempts"]], [(s["id"], str(DAY)) for s in solves])
         self.assertEqual([m["id"] for m in cd.load_json(cd.CK_MISSES_PATH, None)], ["ck-98-101"])
-        self.assertEqual(json.loads(self.deck.read_text())["id"], "ck-98-101")
         before = self.layout()
         self.fake.commands.clear()
         lines = self.close(today=TODAY, solves=solves)
@@ -5126,6 +6660,21 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.assertIn("ck-log: 0 attempt(s) logged, 0 miss(es) saved", lines)
         self.assertEqual(self.layout(), before)
         self.assertEqual([cmd for cmd, _ in self.fake.commands], ["show", "show"])
+
+    def test_ck_now_saves_each_new_miss_and_leaves_the_board_alone(self):
+        solves = self.scheduled_rounds()
+        with self.untouched_board_folder():
+            self.ck_now()
+        self.assertEqual(cd.load_json(cd.CK_MISSES_PATH, None), [{
+            "id": "ck-98-101", "course": 98, "lesson": 57, "task_id": 101, "theme": None, "day": str(DAY), "progress": 0.65,
+            "fen": MADE_UP_FEN, "line": ["Rd2"], "refutations": [],
+        }])
+        self.readout(solves + [solve(105, 0.5, task={"fen": MADE_UP_FEN, "line": ["Rd2"]})])
+        with self.untouched_board_folder(leftover=True):
+            self.ck_now()
+        self.assertEqual([m["id"] for m in cd.load_json(cd.CK_MISSES_PATH, None)], ["ck-98-101", "ck-98-105"])
+        self.assertEqual(self.board.calls, [])
+        self.assertFalse(any("ck-deck" in line for line in self.logged))
 
     def test_ticked_partial_round_takes_its_remaining_solves_before_the_planned_round(self):
         # Counting progress as a result gave A nothing and let E finish done early.
@@ -5143,7 +6692,7 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.ck_now()
         for row, size, notes in zip(rounds[:3], (4, 10, 10), (progress, "link", "link")):
             self.assertTrue(row["completed"], row["id"])
-            self.assertEqual(row["notes"], notes + f"\n\n[Result · 12/1 auto-checked]\nclean {size}/{size} · average score 1.00 (max 1.0)")
+            self.assertEqual(row["notes"], notes + f"\n\n[Result · 12/1 auto-checked]\nChecked after your tick: {size} of {size} tasks found on the site.\nclean {size}/{size} · average score 1.00 (max 1.0)")
         ahead = rounds[3]
         self.assertEqual((ahead["date"], ahead["title"], ahead["completed"]), (str(TODAY), left, False))
         self.assertIn("[Solved ahead · 12/1] 6/10 solved", ahead["notes"])
@@ -5173,12 +6722,9 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.assertEqual([cmd for cmd, _ in self.fake.commands], ["show", "show"])
         with contextlib.redirect_stdout(io.StringIO()) as applied:
             self.ck_now()
-        expected = applied.getvalue().splitlines() + self.logged
         self.assertIn("update ", dry.getvalue())
         self.assertIn("add 2026-12-02 | Chess King: Next round", dry.getvalue())
-        self.assertEqual(dry.getvalue().splitlines()[:-1], expected[:-1])
-        self.assertEqual(dry.getvalue().splitlines()[-1], "ck-deck: would write 1 cards (1 new)")
-        self.assertTrue(expected[-1].startswith("ck-deck: 1 written (1 new)"))
+        self.assertEqual(dry.getvalue().splitlines(), applied.getvalue().splitlines() + self.logged)
 
     def test_identical_second_readout_makes_no_reminders_write(self):
         self.scheduled_rounds()
@@ -5238,7 +6784,7 @@ class CKNowTest(DoneAheadCloseTestCase):
         solves = self.scheduled_rounds()
         self.readout(solves + ExtraRoundTest.pointed(90, 2))
         events, pending = [], []
-        save, deck = cd.save_json, cd.ck_deck_report
+        save = cd.save_json
 
         def reminders(command, *names, stdin=None):
             with cd.ingest_lock() as available:
@@ -5254,15 +6800,11 @@ class CKNowTest(DoneAheadCloseTestCase):
                 pending.append(list(data["carry"]["ck"]))
             save(path, data)
 
-        def report_deck(*args, **kwargs):
-            events.append("deck")
-            return deck(*args, **kwargs)
-
         with mock.patch.object(cd, "run_reminders", reminders), mock.patch.object(add_days, "run_reminders", reminders), \
-             mock.patch.object(cd, "save_json", save_file), mock.patch.object(cd, "ck_deck_report", report_deck):
+             mock.patch.object(cd, "save_json", save_file):
             self.ck_now()
         self.assertEqual(events, ["show", "show", "update", "add", "show", "update", "state.json", "snapshot.json",
-                                  "ck_attempts.json", "ck_misses.json", "add", "state.json", "deck"])
+                                  "ck_attempts.json", "ck_misses.json", "add", "state.json"])
         self.assertEqual(pending, [[{"name": "Chess King: Next round", "body": "Third"}], []])
 
     def assert_skips(self, reason, dry_run=False):
@@ -5296,17 +6838,29 @@ class CKNowTest(DoneAheadCloseTestCase):
         self.assertEqual(self.files(), files)
         self.assert_skips("ck_snapshot.json missing")
 
-    def test_refuses_before_any_read_during_the_window_and_runs_at_0345(self):
-        with mock.patch.object(cd, "load_json", side_effect=AssertionError("file read")):
-            for time in ("02:45", "03:44"):
-                with self.subTest(time=time), contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as raised:
-                    self.ck_now(time=time)
-                self.assertEqual(raised.exception.code, 1)
-                self.assertEqual(out.getvalue().splitlines(), ["ck-now: refusing because the nightly close may be running"])
-        self.assertEqual(self.fake.commands, [])
+    def test_reads_only_the_plan_during_the_window_and_runs_outside_it(self):
+        load = cd.load_json
+
+        def plan_only(path, default):
+            self.assertEqual(path, cd.PLAN_PATH)
+            return load(path, default)
+
         self.readout([], at="2026-12-01T03:44:00+09:00")
-        self.ck_now(time="03:45")
-        self.assertEqual([cmd for cmd, _ in self.fake.commands], ["show", "show"])
+        for hour, inside, outside in [(3, ("02:45", "03:44"), ("02:44", "03:45")), (5, ("04:45", "05:44"), ("04:44", "05:45"))]:
+            cd.save_json(cd.PLAN_PATH, dict(self.plan, day_start_hour=hour))
+            cd.plan_settings.cache_clear()
+            self.fake.commands.clear()
+            with mock.patch.object(cd, "load_json", plan_only):
+                for time in inside:
+                    with self.subTest(time=time), contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as raised:
+                        self.ck_now(time=time)
+                    self.assertEqual(raised.exception.code, 1)
+                    self.assertEqual(out.getvalue().splitlines(), ["ck-now: refusing because the nightly close may be running"])
+            self.assertEqual(self.fake.commands, [])
+            for time in outside:
+                self.fake.commands.clear()
+                self.ck_now(time=time)
+                self.assertEqual([cmd for cmd, _ in self.fake.commands], ["show", "show"], time)
 
     def test_after_midnight_accepts_the_calendar_date_and_records_the_previous_training_day(self):
         self.fake.rows.append(dict(item("due", "Chess King: Mixed defense 2 tasks"), list="Chess King"))
@@ -5407,7 +6961,7 @@ class DoneAheadTest(DoneAheadCloseTestCase):
         self.assertIn("done-ahead commute_video 12/6 Video: 6 -> 12/4", output.getvalue().splitlines())
         self.assertIn("done-ahead: commute_video 1 re-dated, 5 pulled forward", lines)
 
-    def test_two_openings_on_opposite_sides_of_the_three_am_cut(self):
+    def test_two_openings_on_opposite_sides_of_the_day_start(self):
         self.videos[6]["completed_at"] = "2026-12-05T02:30:00+09:00"
         self.videos[8].update(completed=True, completed_at="2026-12-05T03:30:00+09:00")
         lines = self.close()
@@ -5422,7 +6976,7 @@ class DoneAheadTest(DoneAheadCloseTestCase):
         other = [
             dict(item(title, title, self.TODAY, completed=True), list=list_name, completed_at=self.STAMP)
             for title, list_name in [("Lesson: sample", "Study"), ("Chess King 10 tasks ①", "Chess King"),
-                                     ("Rapid game 1", "Games"), ("Threat quiz x10", "Puzzles"), ("Weekly check", "Chess training")]
+                                     ("Rapid game 1", "Games"), ("Safety check x10", "Puzzles"), ("Weekly check", "Chess training")]
         ]
         original = [row.copy() for row in other]
         self.fake.rows.extend(other)
@@ -5686,7 +7240,7 @@ class SundayLessonTest(DoneAheadCloseTestCase):
 
 class TickedRoundTest(DoneAheadCloseTestCase):
     COUNT = "Chess King: Mixed defense 2 tasks"
-    SETTLED = "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\nnothing found in the records"
+    SETTLED = "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\nChecked after your tick: 0 of 2 tasks found on the site.\nnothing found in the records"
 
     def setUp(self):
         super().setUp()
@@ -5711,7 +7265,7 @@ class TickedRoundTest(DoneAheadCloseTestCase):
         self.round["completed_at"] = "2026-12-03T22:00:00+09:00"
         with contextlib.redirect_stdout(io.StringIO()) as output:
             lines = self.close(solves=[solve(970306, 1)])
-        self.assert_pulled_layout("2026-12-04", "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\n"
+        self.assert_pulled_layout("2026-12-04", "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\nChecked after your tick: 1 of 2 tasks found on the site.\n"
                                                 "clean 1/1 · average score 1.00 (max 1.0)")
         self.assertIn(f"ck-ahead 12/6 {self.COUNT} -> ticked (1/2), moved to 12/4", output.getvalue().splitlines())
         self.assertIn("ck-ahead: 1 done early, 0 partial, pulled 2 round(s) forward", lines)
@@ -5722,7 +7276,7 @@ class TickedRoundTest(DoneAheadCloseTestCase):
         self.round["completed"] = False
         self.fake.rows = [self.round]
         sunday, monday = "2026-12-06", "2026-12-07"
-        open_slots = [(sunday, 5, "B"), (sunday, 6, "A"), (monday, 5, "E"), (monday, 6, "D"), (monday, 7, "C")]
+        open_slots = [(sunday, 4, "B"), (sunday, 5, "A"), (monday, 4, "E"), (monday, 5, "D"), (monday, 6, "C")]
         add_days.add_items(self.plan, [(day, f"Chess King: Round {letter}", "Round notes", "Chess King", slot)
                                        for day, slot, letter in open_slots])
 
@@ -5756,7 +7310,7 @@ class TickedRoundTest(DoneAheadCloseTestCase):
         with contextlib.redirect_stdout(io.StringIO()) as output:
             lines = self.close(ranges=[block])
         self.assertEqual((self.round["date"], self.round["notes"]),
-                         ("2026-12-04", "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\n"
+                         ("2026-12-04", "Owner notes\n\n[Result · 12/4 solved ahead] (ticked by hand)\nChecked after your tick: 1 of 2 tasks found on the site.\n"
                                         "clean 1/1 · average score 1.00 (max 1.0)"))
         self.assertIn("ck-ahead 12/6 Chess King: Defense Level 3 #1~2 -> ticked, moved to 12/4", output.getvalue().splitlines())
         self.assertIn("ck-ahead: 1 done early, 0 partial, pulled 2 round(s) forward", lines)
@@ -5813,6 +7367,81 @@ class TickedRoundTest(DoneAheadCloseTestCase):
         self.assertFalse(any(line.startswith("ck-ahead:") for line in lines))
 
 
+class MateDefenseTest(FakeCloseTestCase):
+    TITLE = "Chess King: Mate defense 10 tasks"
+    OLD = "Mate defense ×10"
+
+    def setUp(self):
+        super().setUp()
+        self.plan = dict(PLAN, horizon_days=2)
+        self.row = self.mate_item(slot_name=self.TITLE, aliases=[self.OLD], item_title=self.TITLE, category="chess_king")
+        self.backup = Path(cd.DELETED_DIR) / "2026-12-01.tsv"
+
+    def test_only_mate_slot_names_and_aliases_are_excluded_from_rounds(self):
+        config = cd.settings(self.plan)
+        for title in (self.TITLE, self.OLD):
+            row = dict(self.row, title=title)
+            self.assertFalse(cd.is_chess_king(row, config))
+            self.assertIsNone(cd.stream_of(row, config))
+        self.assertTrue(cd.is_chess_king(item("mixed", "Chess King: Mixed defense 10 tasks (20~30)"), config))
+        self.assertTrue(cd.is_chess_king(self.row, CONFIG))
+
+    def test_mate_titles_include_every_template_and_paused_slots(self):
+        slot = self.plan["templates"]["weekday"][-1]
+        saturday = dict(slot, name="Chess King: Saturday mate", aliases=["Saturday mate"])
+        sunday = dict(slot, name="Sunday mate", aliases=["Chess King: Sunday mate"])
+        paused = dict(slot, name="Paused mate", aliases=["Chess King: Paused mate"])
+        plan = dict(self.plan, templates=dict(self.plan["templates"], saturday=[saturday], sunday=[sunday]),
+                    paused_slots=[SLOTS[2], paused])
+        config = cd.settings(plan)
+        self.assertEqual(config["mate_titles"], {self.TITLE, self.OLD, "Chess King: Saturday mate", "Saturday mate",
+                                                 "Sunday mate", "Chess King: Sunday mate", "Paused mate", "Chess King: Paused mate"})
+        self.assertFalse(cd.is_chess_king(item("old", "Chess King: Paused mate"), config))
+
+    def test_ten_solves_complete_the_daily_item_without_counting_a_past_round(self):
+        self.apply(mate_result([solve(i, 1, course=42, lesson=85) for i in range(10)]))
+        self.assertTrue(self.row["completed"])
+        self.assertIn("[Result · 12/1 done · auto-checked]\n10 solved", self.row["notes"])
+        self.assertIn("ck: 0 past item(s) checked (none); 10 new solve(s), 0 in range positions", self.logged)
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual([a["item_id"] for a in attempts], ["mate"] * 10)
+
+    def test_ten_solves_still_complete_the_old_item_in_puzzles(self):
+        self.row.update(title=self.OLD, list="Puzzles")
+        self.apply(mate_result([solve(i, 1, course=42, lesson=85) for i in range(10)]))
+        self.assertTrue(self.row["completed"])
+        self.assertIn("[Result · 12/1 done · auto-checked]\n10 solved", self.row["notes"])
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual([a["item_id"] for a in attempts], ["mate"] * 10)
+
+    def test_three_solves_are_credited_and_backed_up_without_carry(self):
+        self.apply(mate_result([solve(i, 1, course=42, lesson=85) for i in range(3)]))
+        self.assertNotIn(self.row, self.fake.rows)
+        self.assertIn("[Progress · 12/1]\\n3 solved", self.backup.read_text())
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+        self.assertEqual([a["item_id"] for a in attempts], ["mate"] * 3)
+        self.assertFalse(cd.load_json(cd.STATE_PATH, None)["carry"].get(cd.CK_CARRY))
+
+    def test_no_solves_delete_the_daily_item_without_carry(self):
+        self.apply(mate_result([]))
+        self.assertNotIn(self.row, self.fake.rows)
+        self.assertEqual(self.backup.read_text(), f"2026-12-01\t{self.TITLE}\tlink\tChess King\tmate\n")
+        self.assertFalse(cd.load_json(cd.STATE_PATH, None)["carry"].get(cd.CK_CARRY))
+        self.assertIn("ck: 0 past item(s) checked (none); 0 new solve(s), 0 in range positions", self.logged)
+
+    def test_pulling_a_round_forward_skips_the_mate_item(self):
+        third, fourth = datetime.date(2026, 12, 3), datetime.date(2026, 12, 4)
+        mate = dict(self.row, day=third, date=str(third))
+        later = dict(item("later", "Chess King: Next round", fourth, notes="Practice"), list="Chess King")
+        ops, additions = {}, []
+        ahead = {"openings": [TODAY], "partial": 0}
+        config = cd.settings(self.plan)
+        cd.shift_streams(self.plan, {}, [mate, later], ops, additions, TODAY, ahead, config)
+        self.assertEqual(additions, [(str(TODAY), "Chess King: Next round", "Practice", "Chess King")])
+        self.assertEqual(set(ops), {"later"})
+        self.assertEqual(cd.ck_slot_names(self.plan, third, config), [s["name"] for s in SLOTS[4:]])
+
+
 class UndoneCloseTest(FakeCloseTestCase):
     def setUp(self):
         super().setUp()
@@ -5828,18 +7457,17 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.folder = Path(cd.DELETED_DIR)
         self.backup = self.folder / "2026-12-01.tsv"
         self.moved_backup = self.folder / "2026-12-01.moved.tsv"
-        self.board.put("threats", [], {})
 
     def add_daily_rows(self):
         rows = [
             dict(item("game", "Rapid game one (old name)", notes="First line\n\nLast line"), list="Games"),
-            dict(item("quiz", "Threat quiz (old name)", notes="Try ×10"), list="Puzzles"),
+            dict(item("quiz", "Safety check (old name)", notes="Try ×10"), list="Puzzles"),
             dict(item("review", "Old recap", notes=""), list="Games"),
             dict(item("optional", "Optional rapid game", notes="If time permits"), list="Games"),
         ]
         self.fake.rows.extend(rows)
         return ("2026-12-01\tRapid game one (old name)\tFirst line\\n\\nLast line\tGames\tgame\n"
-                "2026-12-01\tThreat quiz (old name)\tTry ×10\tPuzzles\tquiz\n"
+                "2026-12-01\tSafety check (old name)\tTry ×10\tPuzzles\tquiz\n"
                 "2026-12-01\tOld recap\t\tGames\treview\n"
                 "2026-12-01\tOptional rapid game\tIf time permits\tGames\toptional\n")
 
@@ -5860,17 +7488,263 @@ class UndoneCloseTest(FakeCloseTestCase):
         earlier = self.mate_item(day=DAY - datetime.timedelta(days=1))
         with mock.patch.object(cd, "check_ck_readout", wraps=cd.check_ck_readout) as readout:
             health = self.apply(mate_result([solve(i, 1, course=42, lesson=85) for i in range(10)]))
-        self.assertEqual(readout.call_args.kwargs["failed_modes"], set())
-        self.assertEqual(health["problems"], [])
+        self.assertEqual(readout.call_args.kwargs["failed_modes"], {(cd.MATE_DEFENSE_TEXT, earlier["day"])})
+        self.assertEqual([p["step"] for p in health["problems"]], ["Chess King mate item"])
+        self.assertIn(earlier, self.fake.rows)
         self.assertFalse(earlier["completed"])
+        self.assertIn("ck-mate: 11/30 Simple Defense mate ×10 -> left open (0/10 solved, 10 later)", self.logged)
+        self.assertIn("left open: 1 (readout failed)", self.logged)
         self.assertIn("ck-mate: 10 solve(s) on 12/1, no item", self.logged)
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, {})["attempts"]
+        self.assertEqual([(a["day"], a["item_id"]) for a in attempts], [(str(DAY), None)] * 10)
+
+    def december_mate(self):
+        day = datetime.date(2026, 12, 11)
+        self.fake.rows = [dict(item(f"g{n}", "Rapid game 1", day.replace(day=n), completed=n != 11), list="Games")
+                          for n in range(11, 17)]
+        cd.save_json(cd.STATE_PATH, {"closed_through": "2026-12-10", "carry": {}})
+        self.backup = self.folder / "2026-12-11.tsv"
+        row = self.mate_item(day=day, slot_name="Mate defense ×10", item_title="Mate defense ×10")
+        following = dict(row, id="next", day=day.replace(day=12), date="2026-12-12")
+        self.fake.rows.append(following)
+        return row, following
+
+    def record_mate(self, n, ids):
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, {"seen": {}, "attempts": []})
+        snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, {})
+        for task in ids:
+            tracker["attempts"].append(dict(day=f"2026-12-{n}", course=42, lesson=85, task_id=task, progress=1))
+            snapshot["lessons"]["42/85"][str(task)] = 1
+        tracker["seen"] = cd.lesson_ids(snapshot["lessons"])
+        cd.save_json(cd.CK_SNAPSHOT_PATH, snapshot)
+        cd.save_json(cd.CK_ATTEMPTS_PATH, tracker)
+
+    def december_close(self, n, result, clock="03:14"):
+        today = f"2026-12-{n}"
+        self.logged.clear()
+
+        def log(message):
+            self.logged.append(message)
+            with open(cd.LOG_PATH, "a", encoding="utf-8") as f:
+                f.write(f"{today} {clock}:00 {message}\n")
+
+        with mock.patch.object(cd, "log", log):
+            self.apply(dict(result, at=f"{today}T{clock}:00+09:00"), today=today)
+
+    def test_late_mate_same_day_rerun_appends_once(self):
+        row, _ = self.december_mate()
+        self.december_close(12, {"ok": False, "error": "offline"})
+        self.assertIn(row, self.fake.rows)
+        self.assertIn("left open: 1 (readout failed)", self.logged)
+        self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], "2026-12-11")
+        first = b"2026-12-11\tRapid game 1\tlink\tGames\tg11\n"
+        self.assertEqual(self.backup.read_bytes(), first)
+        self.december_close(12, mate_result([]), "11:29")
+        self.assertIn("ck-mate: 12/11 Mate defense ×10 -> untouched (0/10 solved)", self.logged)
+        self.assertNotIn(row, self.fake.rows)
+        both = first + "2026-12-11\tMate defense ×10\tlink\tPuzzles\tmate\n".encode()
+        self.assertEqual(self.backup.read_bytes(), both)
+        before = [dict(r) for r in self.fake.rows]
+        self.fake.commands.clear()
+        self.december_close(12, mate_result([]), "11:29")
+        self.assertEqual(self.fake.rows, before)
+        self.assertEqual({cmd for cmd, _ in self.fake.commands}, {"show"})
+        self.assertEqual(self.backup.read_bytes(), both)
+        self.assertIn("deleted: none", self.logged)
+
+    def test_late_mate_rerun_moves_and_credits_ck_rounds(self):
+        mate, following = self.december_mate()
+        past = dict(item("open", "Chess King: Mixed defense 3 tasks", mate["day"], notes="Drill"), list="Chess King")
+        ticked = dict(item("hand", "Chess King: Mixed defense 2 tasks", mate["day"], completed=True), list="Chess King")
+        holder = dict(item("slot", SLOTS[4]["name"], following["day"], notes="c"), list="Chess King")
+        moved = dict(holder, title=past["title"], notes="Drill\n(moved from 12/11)")
+        self.fake.rows.extend([past, ticked, holder])
+        self.december_close(12, {"ok": False, "error": "offline"})
+        self.assertTrue(all(r in self.fake.rows for r in (mate, past, ticked)))
+        self.december_close(12, mate_result([solve(970306, 1), solve(970307, 1)]), "11:29")
+        self.assertNotIn(past, self.fake.rows)
+        self.assertIn(moved, self.fake.rows)
+        self.assertEqual((self.folder / "2026-12-11.moved.tsv").read_text(),
+                         "2026-12-11\tChess King: Mixed defense 3 tasks\tDrill\tChess King\topen\n")
+        self.assertIn(ticked, self.fake.rows)
+        self.assertEqual(ticked["notes"], "link\n\n[Result · 12/11 auto-checked]\nChecked after your tick: 2 of 2 tasks found on the site.\nclean 2/2 · average score 1.00 (max 1.0)")
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, {})["attempts"]
+        self.assertEqual([(a["task_id"], a["item_id"], a["day"]) for a in attempts],
+                         [(970306, "hand", "2026-12-11"), (970307, "hand", "2026-12-11")])
+        self.assertNotIn(mate, self.fake.rows)
+
+    def test_late_ticked_mate_stays_unchanged_even_with_later_solves(self):
+        day = datetime.date(2026, 11, 30)
+        before = dict(self.mate_item(day=day, completed=True, notes="Owner notes"))
+        quiz = item("quiz", "Safety check x10", day)
+        self.fake.rows.append(quiz)
+        self.board.failures["safety"] = ValueError("offline")
+        self.apply(mate_result([]))
+        self.assertIn(before, self.fake.rows)
+        self.assertIn(quiz, self.fake.rows)
+        self.board.failures.clear()
+        self.logged.clear()
+        solves = [solve(i, 1, course=42, lesson=85) for i in range(10)]
+        self.apply(dict(mate_result(solves), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertNotIn(quiz, self.fake.rows)
+        self.assertIn(before, self.fake.rows)
+        self.assertFalse(any(line.startswith("ck-mate: 11/30 ") for line in self.logged))
+
+    def test_late_mate_recorded_goal_and_new_yesterday(self):
+        row, following = self.december_mate()
+        self.record_mate(11, range(10))
+        self.december_close(12, {"ok": False})
+        self.december_close(13, mate_result([solve(i, 1, course=42, lesson=85) for i in range(10, 21)]))
+        for r, n, count in [(row, 11, 10), (following, 12, 11)]:
+            self.assertIn(r, self.fake.rows)
+            self.assertTrue(r["completed"])
+            self.assertIn(f"[Result · 12/{n} done · auto-checked]\n{count} solved", r["notes"])
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, {})["attempts"]
+        self.assertEqual([(a["day"], a["item_id"]) for a in attempts[10:]], [("2026-12-12", "next")] * 11)
+
+    def test_late_mate_short_without_later_solves(self):
+        row, following = self.december_mate()
+        self.record_mate(10, range(10))
+        self.record_mate(11, range(10, 13))
+        self.december_close(12, {"ok": False})
+        self.december_close(13, mate_result([]))
+        self.assertNotIn(row, self.fake.rows)
+        self.assertNotIn(following, self.fake.rows)
+        self.assertIn("[Progress · 12/11]\\n3 solved", self.backup.read_text())
+        self.assertIn("ck-mate: 12/12 Mate defense ×10 -> untouched (0/10 solved)", self.logged)
+
+    def test_late_mate_too_few_later_solves(self):
+        row, _ = self.december_mate()
+        self.record_mate(11, range(3))
+        self.december_close(12, {"ok": False})
+        warning, = [r for r in self.fake.rows if r["title"].startswith("⚠️")]
+        warning["completed"] = True
+        self.record_mate(12, (3, 4))
+        tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, {})
+        tracker["attempts"].extend(dict(day="2026-12-12", course=98, lesson=57, task_id=i, progress=1) for i in range(10))
+        cd.save_json(cd.CK_ATTEMPTS_PATH, tracker)
+        self.december_close(13, mate_result([]))
+        self.assertNotIn(row, self.fake.rows)
+        self.assertIn("Mate defense ×10\tlink\\n\\n[Progress · 12/11]\\n3 solved", self.backup.read_text())
+        self.assertFalse(any("left open" in line for line in self.logged))
+
+    def test_late_mate_new_solves_without_an_item(self):
+        row, following = self.december_mate()
+        self.fake.rows.remove(following)
+        self.fake.rows.append(item("quiz", "Safety check x10", datetime.date(2026, 12, 10)))
+        self.record_mate(11, range(10))
+        self.board.failures["safety"] = ValueError("offline")
+        self.december_close(12, {"ok": False})
+        self.board.failures.clear()
+        self.december_close(13, mate_result([solve(i, 1, course=42, lesson=85) for i in range(10, 13)]))
+        self.assertTrue(row["completed"])
+        attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, {})["attempts"][10:]
+        self.assertEqual([(a["day"], a["item_id"]) for a in attempts], [("2026-12-12", None)] * 3)
+        self.assertEqual([line for line in self.logged if "no item" in line], ["ck-mate: 3 solve(s) on 12/12, no item"])
+
+    def test_late_ticked_items_do_not_reopen_day(self):
+        row, _ = self.december_mate()
+        quiz = item("quiz", "Safety check x10", datetime.date(2026, 12, 10))
+        self.fake.rows.append(quiz)
+        self.record_mate(11, range(10))
+        self.december_close(12, mate_result([]))
+        self.assertNotIn(quiz, self.fake.rows)
+        self.assertTrue(row["completed"])
+        self.board.calls.clear()
+        self.december_close(12, mate_result([]), "11:29")
+        self.assertIn("puzzles: no unclosed day to check", self.logged)
+        self.assertEqual(self.board.calls, [])
+
+    def test_late_mate_ambiguous_on_two_nights(self):
+        row, following = self.december_mate()
+        self.record_mate(11, range(4))
+        self.december_close(12, {"ok": False})
+        self.record_mate(12, range(3, 11))  # One task was already counted on 12/11.
+        before = dict(row)
+        for n in (13, 14):
+            self.december_close(n, mate_result([]))
+            self.assertIn(before, self.fake.rows)
+            self.assertNotIn(following, self.fake.rows)
+            line, = [s for s in self.logged if s.startswith("ck-mate: 12/11 ")]
+            self.assertEqual(line, "ck-mate: 12/11 Mate defense ×10 -> left open (4/10 solved, 7 later)")
+            problems = cd.health_problems([(None, line)], datetime.date(2026, 12, n), CONFIG)
+            self.assertEqual([p["step"] for p in problems], ["Chess King mate item"])
+            self.assertIn("left open: 1 (readout failed)", self.logged)
+
+    def test_late_mate_second_failed_readout(self):
+        rows = self.december_mate()
+        self.december_close(12, {"ok": False})
+        self.december_close(13, {"ok": False})
+        self.assertTrue(all(r in self.fake.rows and not r["completed"] for r in rows))
+        self.assertIn("left open: 2 (readout failed)", self.logged)
+
+    def test_mate_scored_after_two_archive_failures(self):
+        row, following = self.december_mate()
+        self.record_mate(11, range(11))
+        with mock.patch.object(cd, "fetch_rapid_games", side_effect=OSError("offline")):
+            self.december_close(12, {"ok": False})
+            self.december_close(13, mate_result([solve(i, 1, course=42, lesson=85) for i in range(11, 21)]))
+        self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], "2026-12-10")
+        self.assertTrue(following["completed"])
+        self.assertFalse(row["completed"])
+        self.assertFalse(self.folder.exists())
+        self.december_close(14, mate_result([]))
+        self.assertTrue(row["completed"])
+        self.assertIn(row, self.fake.rows)
+        self.assertIn("ck-mate: 12/11 Mate defense ×10 -> done (11/10 solved)", self.logged)
+        self.assertEqual(following["notes"].count("[Result · 12/12"), 1)
+        self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], "2026-12-13")
+
+    def test_late_readout_preserves_study_shift_and_other_items(self):
+        day = datetime.date(2026, 11, 30)
+        others = [item("unknown", "Owner note", day), item("weekly", "Weekly check", day),
+                  dict(item("game", "Rapid game 1", day), list="Games"),
+                  item("ticked", "Mistake review", day, completed=True)]
+        before = [dict(r) for r in others]
+        study = dict(item("study", "Lesson: Rooks", day), list="Study")
+        holder = dict(item("slot", "Lesson: Bishops", TODAY, notes="Next"), list="Study")
+        moved = dict(holder, title=study["title"], notes="link\n(moved from 11/30)")
+        quiz = item("late", "Safety check (old name)", day)
+        self.fake.rows.extend(others + [study, holder, quiz, item("today", "Also unknown")])
+        self.apply(ck_result([]))
+        self.assertNotIn(study, self.fake.rows)
+        self.assertIn(moved, self.fake.rows)
+        self.assertEqual((self.folder / "2026-11-30.moved.tsv").read_bytes(),
+                         b"2026-11-30\tLesson: Rooks\tlink\tStudy\tstudy\n")
+        self.assertTrue(all(r in self.fake.rows for r in before))
+        self.assertEqual([s for s in self.logged if "unknown item(s)" in s], ["left open: 1 unknown item(s)"])
+        self.assertNotIn(quiz, self.fake.rows)
+
+    def test_late_readout_includes_fourteen_days_only(self):
+        inside, outside = [item(str(n), "Safety check x10", TODAY - datetime.timedelta(days=n)) for n in (14, 15)]
+        self.fake.rows.extend([outside, inside])
+        self.apply(ck_result([]))
+        self.assertNotIn(inside, self.fake.rows)
+        self.assertIn(outside, self.fake.rows)
+        self.assertEqual({p.name for p in self.folder.iterdir()}, {"2026-11-18.tsv"})
+
+    def test_late_readout_dry_run(self):
+        self.fake.rows.append(item("late", "Safety check x10", datetime.date(2026, 11, 30)))
+        args = argparse.Namespace(today=str(TODAY), dry_run=True, ck=self.path("ck_result.json"))
+        cd.save_json(args.ck, ck_result([]))
+        rows = [dict(r) for r in self.fake.rows]
+        files = lambda: {p: p.read_bytes() for p in Path(self.tmp).rglob("*") if p.is_file()}
+        before = files()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            cd.apply(args)
+        self.assertIn(f"would append to {self.folder}/2026-11-30.tsv\n2026-11-30\tSafety check x10\tlink\tChess training\tlate\n",
+                      out.getvalue())
+        self.assertIn('update {"id": "late", "delete": true}', out.getvalue())
+        self.assertEqual(files(), before)
+        self.assertEqual(self.fake.rows, rows)
+        self.assertEqual({cmd for cmd, _ in self.fake.commands}, {"show"})
 
     def rebuild_mate_snapshot(self):
         row = self.mate_item(seeded=False, partial_min_share=0.1)
         cd.save_json(cd.CK_ATTEMPTS_PATH, {"seen": {"98/57": [970301]}, "attempts": []})
         full = self.path("full.json")
         cd.save_json(full, {"ok": True, "full": True, "at": "2026-12-01T04:00:00+09:00",
-                            "lessons": {"98/57": {"970301": 1}, "42/85": {"1": 1}}})
+                            "lessons": {**dict.fromkeys(cd.mate_lesson_keys(), {}), "98/57": {"970301": 1}, "42/85": {"1": 1}}})
         cd.save_snapshot(argparse.Namespace(json=full))
         return row
 
@@ -5949,6 +7823,28 @@ class UndoneCloseTest(FakeCloseTestCase):
         attempt, = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
         self.assertEqual((attempt["task_id"], attempt["item_id"], attempt["day"]), (24, "next-mate", str(TODAY)))
 
+    def test_added_mate_lesson_absorbs_history_then_credits_new_solves(self):
+        row = self.mate_item()
+        lessons = courses.COURSES[42]["lessons"] + (92,)
+        with mock.patch.dict(courses.COURSES[42], lessons=lessons):
+            history = [solve(i, 1, course=42, lesson=92) for i in range(10)]
+            self.apply(mate_result(history + [solve(100, 1, course=42, lesson=85)]))
+            self.assertFalse(row["completed"])
+            self.assertEqual(self.logged.count("ck-mate: not seeded, absorbed 10"), 1)
+            snapshot = cd.load_json(cd.CK_SNAPSHOT_PATH, None)
+            self.assertEqual(snapshot["lessons"]["42/92"], {str(i): 1 for i in range(10)})
+            tracker = cd.load_json(cd.CK_ATTEMPTS_PATH, None)
+            self.assertEqual(tracker["seen"]["42/92"], list(range(10)))
+            self.assertEqual([(a["task_id"], a["item_id"]) for a in tracker["attempts"]], [(100, row["id"])])
+
+            tomorrow = dict(row, id="next-mate", date=str(TODAY), notes="")
+            self.fake.rows.append(tomorrow)
+            fresh = [solve(i, 1, course=42, lesson=92) for i in range(10, 20)]
+            self.apply(dict(mate_result(fresh), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+            self.assertTrue(tomorrow["completed"])
+            attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
+            self.assertEqual([(a["task_id"], a["item_id"]) for a in attempts[1:]], [(i, "next-mate") for i in range(10, 20)])
+
     def test_twelve_mate_solves_complete_the_item_and_write_the_miss(self):
         row = self.mate_item(slot_name="Mate defense ×10", aliases=["Simple Defense mate ×10"])
         solves = [solve(i, 1, course=42, lesson=85 if i <= 10 else 86) for i in range(1, 13)]
@@ -5962,9 +7858,8 @@ class UndoneCloseTest(FakeCloseTestCase):
         attempts = cd.load_json(cd.CK_ATTEMPTS_PATH, None)["attempts"]
         self.assertEqual([(a["task_id"], a["item_id"]) for a in attempts], [(i, "mate") for i in range(1, 13)])
         miss, = cd.load_json(cd.CK_MISSES_PATH, None)
-        self.assertEqual((miss["id"], miss["progress"]), ("ck-42-1", 0.5))
-        self.assertEqual(json.loads(self.deck.read_text()), {"id": "ck-42-1", "moves": ["Rd8#"],
-                         "label": "Chess King · Practice › Level 6", "solve_fen": MADE_UP_FEN})
+        self.assertEqual((miss["id"], miss["progress"], miss["theme"]), ("ck-42-1", 0.5, "Practice › Level 6"))
+        self.assertEqual((miss["fen"], miss["line"]), (MADE_UP_FEN, ["Rd8#"]))
 
     def test_partial_mate_day_is_backed_up_with_progress(self):
         row = self.mate_item()
@@ -5983,14 +7878,14 @@ class UndoneCloseTest(FakeCloseTestCase):
     def test_three_mate_solves_keep_a_hand_tick(self):
         row = self.mate_item(slot_name="Mate defense ×10", aliases=["Simple Defense mate ×10"], completed=True)
         self.apply(mate_result([solve(i, 0.5, course=42, lesson=89) for i in range(3)], {"42/89": "Sample"}))
-        self.assertEqual(row["notes"].splitlines()[2:], ["[Result · 12/1 auto-checked] (ticked by hand)",
+        self.assertEqual(row["notes"].splitlines()[2:], ["[Result · 12/1 auto-checked] (ticked by hand)", "Checked after your tick.",
                          "3 solved · Sample ×3", "clean 0/3 · average score 0.50 (max 1.0)",
                          *[f"missed id {i} (0.50)" for i in range(3)]])
 
     def test_no_mate_solves_keep_a_hand_tick(self):
         row = self.mate_item(completed=True)
         self.apply(mate_result([]))
-        self.assertEqual(row["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n"
+        self.assertEqual(row["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
                          "nothing found in the records")
 
     def test_stale_readout_leaves_the_mate_item_open(self):
@@ -6070,7 +7965,7 @@ class UndoneCloseTest(FakeCloseTestCase):
         cd.save_json(cd.STATE_PATH, {})
         sunday = datetime.date(2026, 11, 29)
         monday = datetime.date(2026, 11, 30)
-        outside = [item("earlier", "Threat quiz x10", day=sunday), item("today", "Old recap", day=TODAY)]
+        outside = [item("earlier", "Safety check x10", day=sunday), item("today", "Old recap", day=TODAY)]
         self.fake.rows.extend(outside + [item("first", "Rapid game 1", day=monday), item("second", "Old recap")])
         self.apply(ck_result([]))
         earlier_backup = self.folder / "2026-11-30.tsv"
@@ -6087,7 +7982,7 @@ class UndoneCloseTest(FakeCloseTestCase):
             safety_attempt("2026-12-01T09:00:00Z", "safe", "safe")
         ]}}, {DAY.isoformat(): 4})
         partial = dict(item("partial", "Safety check x10"), list="Puzzles")
-        paused = dict(item("paused", "Threat quiz x10", notes="Link\n[On hold · 12/1]"), list="Puzzles")
+        paused = dict(item("paused", "Forcing scan ×10", notes="Link\n[On hold · 12/1]"), list="Puzzles")
         self.fake.rows.extend([partial, paused])
         self.apply(ck_result([]))
         self.assertIn(partial, self.fake.rows)
@@ -6097,11 +7992,10 @@ class UndoneCloseTest(FakeCloseTestCase):
                          "false alarms 0 · median 10 s/card")
         self.assertNotIn(paused, self.fake.rows)
         self.assertEqual(self.backup.read_text(encoding="utf-8"),
-                         "2026-12-01\tThreat quiz x10\tLink\\n[On hold · 12/1]\tPuzzles\tpaused\n")
+                         "2026-12-01\tForcing scan ×10\tLink\\n[On hold · 12/1]\tPuzzles\tpaused\n")
 
     def test_empty_queues_only_record_a_result_for_a_hand_tick(self):
-        titles = {"threats": "Threat quiz x10", "safety": "Safety check x10",
-                  "scan": "Forcing scan ×10", "deck": "Mistake review"}
+        titles = {"safety": "Safety check x10", "scan": "Forcing scan ×10", "deck": "Mistake review"}
         for mode, title in titles.items():
             size = {"due": 0, "new": 0} if mode == "deck" else 0
             self.board.put(mode, [], {}, {DAY.isoformat(): size})
@@ -6109,7 +8003,7 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.apply(ck_result([]))
         remaining = [row for row in self.fake.rows if row["list"] == "Puzzles"]
         self.assertEqual([(r["id"], r["completed"], r["notes"]) for r in remaining],
-                         [("deck", True, "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nno cards due")])
+                         [("deck", True, "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\nno cards due")])
         self.assertEqual(self.backup.read_text(encoding="utf-8").splitlines(),
                          [f"2026-12-01\t{title}\tlink\tPuzzles\t{mode}" for mode, title in titles.items() if mode != "deck"])
 
@@ -6198,19 +8092,22 @@ class UndoneCloseTest(FakeCloseTestCase):
 
     def test_failed_and_missing_modes_keep_all_their_open_items(self):
         cd.save_json(cd.STATE_PATH, {"closed_through": "2026-11-29"})
-        self.board.failures["threats"] = RuntimeError("board unavailable")
-        del self.board.answers["safety"]
+        template = self.plan["templates"]["weekday"] + [{"name": "Endgames ×10", "body": "@endgames", "category": "puzzles"}]
+        cd.save_json(cd.PLAN_PATH, dict(self.plan, templates=dict(self.plan["templates"], weekday=template)))
+        self.board.failures["safety"] = RuntimeError("board unavailable")
+        del self.board.answers["scan"]
         self.board.answers["deck"] = FakeBoard().answers["deck"]
-        protected = [item("first", "Threat quiz x10", day=datetime.date(2026, 11, 30)), item("alias", "Threat quiz (old name)"),
-                     item("missing", "Safety check x10")]
+        self.board.put("endgame", [], {})
+        protected = [item("first", "Safety check x10", day=datetime.date(2026, 11, 30)), item("alias", "Safety check (old name)"),
+                     item("missing", "Forcing scan ×10")]
         before = [dict(row) for row in protected]
         deck = item("deck", "Mistake review")
-        self.fake.rows.extend(protected + [deck, item("scan", "Forcing scan ×10")])
+        self.fake.rows.extend(protected + [deck, item("endgame", "Endgames ×10")])
         self.apply(ck_result([]))
         self.assertEqual([r for r in self.fake.rows if r["id"] in {"first", "alias", "missing"}], before)
         self.assertTrue(deck["completed"])
         self.assertIn("left open: 3 (readout failed)", self.logged)
-        self.assertEqual(self.backup.read_text(encoding="utf-8"), "2026-12-01\tForcing scan ×10\tlink\tChess training\tscan\n")
+        self.assertEqual(self.backup.read_text(encoding="utf-8"), "2026-12-01\tEndgames ×10\tlink\tChess training\tendgame\n")
 
     def test_half_share_deletes_three_of_ten_and_checks_five_of_ten(self):
         cd.save_json(cd.PLAN_PATH, dict(self.plan, partial_min_share=0.5))
@@ -6302,7 +8199,7 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.assertIn("skipped: 1 item(s) changed during the close", self.logged)
         self.assertIn(f"deleted: 1 undone daily item(s), backup {self.backup}", self.logged)
 
-    def test_before_three_apply_keeps_the_training_day_in_progress(self):
+    def test_apply_before_the_day_start_keeps_the_training_day_in_progress(self):
         previous = item("previous", "Old recap", day=datetime.date(2026, 11, 30))
         current = item("current", "Old recap")
         self.fake.rows.extend([previous, current])
@@ -6327,7 +8224,7 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.fake.rows.extend([partial, ticked, missing])
         self.apply(ck_result([]))
         self.assertIn("[Result · 11/29 partial · auto-checked]\n1 answered of 2", partial["notes"])
-        self.assertIn("(ticked by hand)\n1 answered of 10", ticked["notes"])
+        self.assertIn("(ticked by hand)\nChecked after your tick.\n1 answered of 10", ticked["notes"])
         self.assertIn(missing, self.fake.rows)
         self.assertEqual((missing["completed"], missing["notes"]), (False, "link"))
         self.assertFalse(self.folder.exists())
@@ -6361,7 +8258,7 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.apply(ck_result([]))
         self.assertIn(puzzle, self.fake.rows)
         self.assertTrue(puzzle["completed"])
-        self.assertEqual(puzzle["notes"], "Owner notes\n\n[Result · 12/1 auto-checked] (ticked by hand)\n"
+        self.assertEqual(puzzle["notes"], "Owner notes\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
                          "3 answered (no queue for 12/1) · right first try 3/3 · median 8 s/card")
         self.assertIn("puzzles: 2026-12-01..2026-12-01 checked (1 ticked)", self.logged)
 
@@ -6538,6 +8435,411 @@ class UndoneCloseTest(FakeCloseTestCase):
         self.assertEqual(self.fake.commands, [])
 
 
+BOOK_PART = "Lesson: Chess Coach Board · Books, Short Endings (problems 11–20 of 30)"
+BOOK_AGAIN = "Lesson: Chess Coach Board · Books, Short Endings (the missed ones again)"
+BOOK_MISSED = "Extra: Book re-solve · problems you missed: 4-1, 4-2, 5-12"
+
+
+def book_attempt(at="2026-12-01T09:00:00Z", ok=True, secs=40):
+    return {"at": at, "ok": ok, "secs": secs, "tried": ["a1a8"]}
+
+
+def serve_books(board, histories, chapter="Short Endings", labels=("4-1", "4-2", "5-12")):
+    records = [{"id": f"books-r{n}", "book": "Evening Tactics", "chapter": chapter, "place": n}
+               for n in range(30, 0, -1)]
+    records += [{"id": f"books-missed-{label}", "book": "Review", "chapter": "Earlier problems", "place": n}
+                for n, label in enumerate(labels, 1)]
+    docs = {f"books-{key}": {"history": history} for key, history in histories.items()}
+    board.put("books", records, docs, {})
+
+
+class BookCloseTest(FakeCloseTestCase):
+    def test_part_first_tries_across_days_finish_in_place_and_count_in_study(self):
+        histories = {f"r{n}": [book_attempt("2026-11-30T12:00:00Z" if n <= 15 else "2026-12-01T09:00:00Z",
+                                          n not in (1, 2, 13, 15, 19), 17 + 2 * n)] for n in range(1, 21)}
+        histories["r13"].insert(0, book_attempt("2026-11-30T13:00:00Z", secs=300))
+        histories["missed-4-1"] = [book_attempt(ok=False)]
+        serve_books(self.board, histories)
+        part = item("part", BOOK_PART)
+        following = item("next", "Lesson: Next chapter", TODAY)
+        self.fake.rows.extend([part, following])
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.apply(ck_result([]))
+        self.assertTrue(part["completed"])
+        self.assertIn(part, self.fake.rows)
+        self.assertEqual(part["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Short Endings: 10 of 10 tried · right first try 7/10 · median 48 s/problem · "
+                         "missed: problems 13, 15, 19\nChapter so far: right first try 15/20")
+        self.assertEqual(following["title"], "Lesson: Next chapter")
+        self.assertIn(f"puzzles 12/1 {BOOK_PART} -> done", output.getvalue().splitlines())
+        self.assertIn("puzzles: 2026-12-01..2026-12-01 checked (no items)", self.logged)
+        self.assertEqual(cd.load_json(cd.STUDY_LOG_PATH, []), [cd.study_entry(part, DAY, CONFIG)])
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_nine_of_ten_moves_as_an_open_lesson_without_progress(self):
+        serve_books(self.board, {f"r{n}": [book_attempt()] for n in range(1, 20)})
+        part = item("part", BOOK_PART)
+        following = item("next", "Lesson: Next chapter", TODAY)
+        self.fake.rows.extend([part, following])
+        self.apply(ck_result([]))
+        self.assertNotIn(part, self.fake.rows)
+        self.assertEqual((following["title"], following["notes"], following["completed"]),
+                         (BOOK_PART, "link\n(moved from 12/1)", False))
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_future_part_is_ticked_with_the_closing_day_and_first_tries(self):
+        histories = {f"r{n}": [book_attempt(ok=n != 13)] for n in range(11, 21)}
+        histories["r13"].append(book_attempt("2026-12-01T10:00:00Z"))
+        serve_books(self.board, histories)
+        part = item("part", BOOK_PART, TODAY + datetime.timedelta(days=1))
+        self.fake.rows.append(part)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.apply(ck_result([]))
+        self.assertTrue(part["completed"])
+        self.assertEqual(part["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Short Endings: 10 of 10 tried · right first try 9/10 · median 40 s/problem · missed: problems 13")
+        self.assertIn(f"puzzles 12/1 {BOOK_PART} -> done", output.getvalue().splitlines())
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_future_part_with_nine_of_ten_is_untouched_and_silent(self):
+        serve_books(self.board, {f"r{n}": [book_attempt()] for n in range(11, 20)})
+        self.fake.rows.append(item("part", BOOK_PART, TODAY))
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            self.apply(ck_result([]))
+        self.assertIn(item("part", BOOK_PART, TODAY), self.fake.rows)
+        self.assertNotIn(BOOK_PART, output.getvalue())
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_future_again_and_missed_wait_even_when_answered_on_the_closing_day(self):
+        histories = {f"missed-{label}": [book_attempt()] for label in ("4-1", "4-2", "5-12")}
+        histories["r1"] = [book_attempt("2026-11-30T09:00:00Z", False), book_attempt()]
+        serve_books(self.board, histories)
+        self.fake.rows.extend([item("again", BOOK_AGAIN, TODAY), item("missed", BOOK_MISSED, TODAY)])
+        self.apply(ck_result([]))
+        self.assertIn(item("again", BOOK_AGAIN, TODAY), self.fake.rows)
+        self.assertIn(item("missed", BOOK_MISSED, TODAY), self.fake.rows)
+        self.assertEqual(self.board.calls, [])
+
+    def test_next_close_moves_the_ticked_part_back_and_pulls_the_next_lesson_forward(self):
+        plan = cd.load_json(cd.PLAN_PATH, None)
+        plan["done_ahead_streams"] = ["weekday_lesson"]
+        plan["markers"]["done_ahead"] = ["Done ahead"]
+        plan["queues"]["weekday_lesson"] = [{"name": "Lesson: Last", "body": "Last exercise"}]
+        cd.save_json(cd.PLAN_PATH, plan)
+        serve_books(self.board, {f"r{n}": [book_attempt()] for n in range(11, 21)})
+        part = item("part", BOOK_PART, TODAY + datetime.timedelta(days=1))
+        following = item("next", "Lesson: Next", TODAY + datetime.timedelta(days=2))
+        self.fake.rows.extend([part, following])
+        self.apply(ck_result([]))
+        self.assertTrue(part["completed"])
+        self.assertEqual(part["date"], "2026-12-03")
+        # FakeReminders does not supply the completion stamp when it applies a tick.
+        part["completed_at"] = "2026-12-02T02:59:59+09:00"
+        self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertEqual(part["date"], "2026-12-01")
+        self.assertIn("[Done ahead · 12/1]", part["notes"])
+        self.assertIn(("2026-12-03", "Lesson: Next", "link"), self.fake.added)
+        self.assertEqual(following["title"], "Lesson: Last")
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_again_uses_last_before_and_first_on_the_closing_day_for_an_overdue_row(self):
+        before = book_attempt("2026-12-01T02:59:59", False)
+        right = book_attempt("2026-11-30T11:00:00Z")
+        serve_books(self.board, {
+            "r1": [book_attempt(), before, right],
+            "r3": [book_attempt(), book_attempt("2026-12-01T03:00:00", False, 20), before],
+            "r9": [before, book_attempt("2026-12-02T02:59:59", secs=50)],
+            "r10": [book_attempt(ok=False)],
+            "r11": [book_attempt("2026-11-29T12:00:00", False), right],
+            "missed-4-1": [before],
+        })
+        again = item("again", BOOK_AGAIN, DAY - datetime.timedelta(days=1))
+        self.fake.rows.append(again)
+        self.apply(ck_result([]))
+        self.assertTrue(again["completed"])
+        self.assertEqual(again["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Short Endings, missed ones: 3 of 3 tried · right now 2/3 · median 40 s/problem · "
+                         "still missed: problems 3")
+
+    def test_again_any_ten_of_twelve_are_enough(self):
+        histories = {f"r{n}": [book_attempt("2026-11-30T09:00:00Z", False)] for n in range(1, 13)}
+        for n in range(3, 13):
+            histories[f"r{n}"].append(book_attempt())
+        serve_books(self.board, histories)
+        again = item("again", BOOK_AGAIN)
+        self.fake.rows.append(again)
+        self.apply(ck_result([]))
+        self.assertTrue(again["completed"])
+        self.assertIn("10 of 10 tried · right now 10/10", again["notes"])
+
+    def test_again_only_the_first_ten_distinct_retries_count(self):
+        histories = {f"r{n}": [book_attempt("2026-11-30T09:00:00Z", False),
+                               book_attempt(f"2026-12-01T09:{12-n:02d}:00Z", n > 6)] for n in range(1, 13)}
+        serve_books(self.board, histories)
+        # The board lists places 1 through 12, but the retries started at 12.
+        books = self.board.answers["books"]
+        books["records"] = dict(reversed(books["records"].items()))
+        again = item("again", BOOK_AGAIN)
+        self.fake.rows.append(again)
+        self.apply(ck_result([]))
+        self.assertEqual(again["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Short Endings, missed ones: 10 of 10 tried · right now 6/10 · median 40 s/problem · "
+                         "still missed: problems 3, 4, 5 +1 more")
+
+    def test_again_untried_chapter_moves_on_without_progress(self):
+        serve_books(self.board, {})
+        again = item("again", BOOK_AGAIN)
+        following = item("next", "Lesson: Next chapter", TODAY)
+        self.fake.rows.extend([again, following])
+        self.apply(ck_result([]))
+        self.assertNotIn(again, self.fake.rows)
+        self.assertEqual((following["title"], following["notes"], following["completed"]),
+                         (BOOK_AGAIN, "link\n(moved from 12/1)", False))
+
+    def test_again_without_previous_misses_needs_every_latest_try_to_be_right(self):
+        histories = {f"r{n}": [book_attempt()] for n in range(1, 30)}
+        for last in ({}, {"r30": [book_attempt("2026-11-30T09:00:00Z"), book_attempt(ok=False)]}):
+            with self.subTest(last=last):
+                serve_books(self.board, {**histories, **last})
+                match = cd.BOOK_TITLE.fullmatch(BOOK_AGAIN)
+                self.assertEqual(cd.book_summary(self.board.answers["books"], DAY, CONFIG, match),
+                                 ("untouched", ["No problem of this chapter was missed before 12/1."]))
+
+    def test_again_done_after_an_earlier_miss_was_solved_and_all_are_right(self):
+        histories = {f"r{n}": [book_attempt()] for n in range(1, 31)}
+        histories["r1"] = [book_attempt("2026-11-30T10:00:00Z"), book_attempt("2026-11-29T09:00:00Z", False)]
+        serve_books(self.board, histories)
+        again = item("again", BOOK_AGAIN)
+        self.fake.rows.append(again)
+        self.apply(ck_result([]))
+        self.assertTrue(again["completed"])
+        self.assertEqual(again["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "No missed problem is left in this chapter.")
+
+    def test_missed_counts_only_shelf_numbers_and_the_first_try_of_the_day(self):
+        serve_books(self.board, {
+            "missed-4-1": [book_attempt(secs=None), book_attempt("2026-11-30T12:00:00Z", False)],
+            "missed-4-2": [book_attempt("2026-12-01T10:00:00Z"), book_attempt(ok=False, secs=None)],
+            "missed-5-12": [book_attempt(secs=None)],
+        })
+        row = item("extra", BOOK_MISSED.replace("4-1", "4–1") + ", 7-2")
+        self.fake.rows.append(row)
+        self.apply(ck_result([]))
+        self.assertTrue(row["completed"])
+        self.assertEqual(row["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Missed book problems: 3 of 3 tried · right now 2/3 · still missed: 4-2 · not on the board: 7-2")
+
+    def test_missed_needs_all_eleven_listed_problems(self):
+        labels = [f"4-{n}" for n in range(1, 12)]
+        serve_books(self.board, {f"missed-{label}": [book_attempt()] for label in labels[:10]}, labels=labels)
+        row = item("extra", "Extra: Book re-solve · problems you missed: " + ", ".join(labels))
+        self.fake.rows.append(row)
+        self.apply(ck_result([]))
+        self.assertIn(row, self.fake.rows)
+        self.assertFalse(row["completed"])
+
+        self.board.answers["books"]["docs"]["books-missed-4-11"] = {"history": [book_attempt()]}
+        self.apply(ck_result([]))
+        self.assertTrue(row["completed"])
+        self.assertEqual(row["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n"
+                         "Missed book problems: 11 of 11 tried · right now 11/11 · median 40 s/problem")
+
+    def test_missed_open_and_ticked_rows_ignore_earlier_tries_and_share_one_read(self):
+        serve_books(self.board, {"missed-4-1": [book_attempt(secs=None)], "missed-4-2": [book_attempt(ok=False, secs=None)],
+                                 "missed-5-12": [book_attempt("2026-12-01T02:59:59")]})
+        row = item("extra", BOOK_MISSED)
+        ticked = dict(row, id="ticked", completed=True, completed_at="2026-12-02T02:20:00")
+        self.fake.rows.extend([row, ticked])
+        self.apply(ck_result([]))
+        self.assertEqual(row, item("extra", BOOK_MISSED))
+        self.assertIn(row, self.fake.rows)
+        self.assertEqual(ticked["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
+                         "Missed book problems: 2 of 3 tried · right now 1/2 · still missed: 4-2 · not tried: 5-12")
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_hand_tick_uses_its_own_training_day_at_night(self):
+        serve_books(self.board, {"r1": [book_attempt("2026-11-29T09:00:00Z", False),
+                                        book_attempt("2026-11-30T10:00:00Z"), book_attempt(ok=False)]})
+        again = dict(item("again", BOOK_AGAIN, completed=True), completed_at="2026-12-01T02:59:59")
+        self.fake.rows.append(again)
+        self.apply(ck_result([]))
+        self.assertEqual(again["notes"], "link\n\n[Result · 11/30 done · auto-checked]\nChecked after your tick.\n"
+                         "Short Endings, missed ones: 1 of 1 tried · right now 1/1 · median 40 s/problem")
+        self.assertEqual(cd.load_json(cd.STUDY_LOG_PATH, []), [cd.study_entry(again, DAY, CONFIG)])
+
+    def test_no_read_for_paused_settled_completed_future_or_unrelated_rows(self):
+        rows = [item("paused", BOOK_PART, completed=True, notes="[Paused · 12/1]"),
+                item("done", BOOK_AGAIN, completed=True, notes="[Outcome · 12/1 done]"),
+                item("future", BOOK_PART, TODAY, completed=True), item("extra", "Extra: Read a book")]
+        before = [dict(r) for r in rows]
+        self.fake.rows.extend(rows)
+        self.apply(ck_result([]))
+        self.assertEqual(rows, before)
+        for row in rows:
+            self.assertIn(row, self.fake.rows)
+        self.assertEqual(self.board.calls, [])
+
+    def test_open_paused_and_settled_lessons_move_without_a_board_read(self):
+        rows = [item("hold", BOOK_AGAIN, notes="[On hold · 12/1]"),
+                item("result", BOOK_PART, notes="[Result · 12/1 done]")]
+        self.fake.rows.extend(rows)
+        self.apply(ck_result([]))
+        self.assertEqual(self.board.calls, [])
+        for row in rows:
+            self.assertNotIn(row, self.fake.rows)
+        carry = cd.load_json(cd.STATE_PATH, {})["carry"]
+        self.assertCountEqual(carry["weekday_lesson"], [
+            {"name": row["title"], "body": row["notes"] + "\n(moved from 12/1)"} for row in rows])
+
+    def test_books_unavailable_leaves_past_rows_alone_and_shifts_future_lessons(self):
+        self.board.failures["books"] = OSError("offline")
+        tomorrow = TODAY + datetime.timedelta(days=1)
+        following = TODAY + datetime.timedelta(days=2)
+        self.fake.rows.extend([item("extra", BOOK_MISSED), item("part", BOOK_PART), item("other", "Lesson: Other"),
+                               item("again", BOOK_AGAIN, tomorrow), item("next", "Lesson: Next", following)])
+        self.apply(ck_result([]))
+        self.assertIn("puzzles: books unavailable (offline)", self.logged)
+        self.assertIn(item("extra", BOOK_MISSED), self.fake.rows)
+        self.assertIn(item("part", BOOK_PART), self.fake.rows)
+        self.assertIn(item("again", "Lesson: Other", tomorrow, notes="link\n(moved from 12/1)"), self.fake.rows)
+        self.assertIn(item("next", BOOK_AGAIN, following), self.fake.rows)
+        self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], str(DAY))
+        self.assertEqual(self.board.calls, ["books"])
+
+    def test_books_not_on_board_does_not_settle_a_tick(self):
+        row = dict(item("part", BOOK_PART, completed=True), completed_at="2026-12-01T11:00:00Z")
+        self.fake.rows.append(row)
+        self.apply(ck_result([]))
+        self.assertIn(f"puzzles: books unavailable ({cd.NOT_ON_BOARD})", self.logged)
+        self.assertEqual(row["notes"], "link")
+        self.assertEqual(self.board.calls, ["books"])
+
+
+class BoardNowTest(FakeCloseTestCase):
+    def setUp(self):
+        super().setUp()
+        cd.save_json(cd.PLAN_PATH, BOARD_PLAN)
+        self.puzzle = dict(item("board", "Chess Coach Board drills"), list="Puzzles")
+        self.fake.rows.append(self.puzzle)
+        for mode in ("scan", "safety", "lines"):
+            self.board.put(mode, [], {}, {str(DAY): 0})
+        self.board.put("deck", [], {}, {str(DAY): {"due": 0, "new": 0}})
+        answer = {"at": "2026-12-01T09:00:00Z", "ok": True, "goal": "draw", "secs": 37}
+        self.board.put("endgame", [], {"e": {"history": [answer]}}, {str(DAY): 1})
+
+    def board_now(self, *options, time="18:05"):
+        moment = datetime.datetime.fromisoformat(f"{DAY}T{time}:00+09:00")
+        with mock.patch.object(cd.datetime, "datetime", wraps=datetime.datetime) as clock, \
+                mock.patch.object(sys, "argv", ["close_day.py", "board-now", *options]), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            clock.now.return_value = moment
+            args = cd.parse_args()
+            cd.COMMANDS[args.command](args)
+        return output.getvalue()
+
+    def test_board_now_writes_only_the_ticked_board(self):
+        self.puzzle.update(completed=True, completed_at="2026-12-01T09:00:00Z")
+        self.fake.rows.extend([item("old", "Safety check ×10"), dict(self.puzzle, id="later", date=str(TODAY))])
+        others = [dict(r) for r in self.fake.rows if r is not self.puzzle]
+        cd.save_json(cd.STATE_PATH, {"closed_through": "2026-11-25", "carry": {}})
+        before = Path(cd.STATE_PATH).read_bytes()
+        with mock.patch.object(cd, "ingest_lock", wraps=cd.ingest_lock) as lock:
+            self.board_now()
+        lock.assert_called_once_with("board-now", dry_run=False)
+        self.assertIn("[Result · 12/1 done · auto-checked]\nChecked after your tick.\nTactic or not?:", self.puzzle["notes"])
+        self.assertEqual(self.puzzle["date"], str(DAY))
+        self.assertEqual([r for r in self.fake.rows if r is not self.puzzle], others)
+        self.assertEqual(Path(cd.STATE_PATH).read_bytes(), before)
+        self.assertFalse(Path(cd.STUDY_LOG_PATH).exists())
+
+    def test_board_now_short_and_dry_run(self):
+        self.puzzle.update(completed=True, completed_at="2026-12-01T09:00:00Z")
+        self.board.put("lines", [], {}, {str(DAY): 3})
+        self.assertIn("Checked after your tick.", self.board_now("--dry-run"))
+        self.assertEqual(self.puzzle["notes"], "link")
+        self.board_now()
+        self.assertIn("(ticked by hand)\nChecked after your tick.\n", self.puzzle["notes"])
+        self.assertIn("Line vision: not started", self.puzzle["notes"])
+
+    def test_tomorrows_book_part_is_checked_today_including_dry_run(self):
+        chapter = "Book 2, Mates [A] (20)"
+        title = BOOK_PART.replace("Short Endings", chapter).replace("–", "-")
+        serve_books(self.board, {f"r{n}": [book_attempt()] for n in range(11, 21)}, chapter)
+        part = dict(item("part", title, TODAY, completed=True), completed_at="2026-12-01T09:00:00Z")
+        others = [item("open", title), dict(part, id="old", completed_at="2026-12-01T02:59:59"),
+                  dict(part, id="paused", notes="[Paused · 12/1]")]
+        self.fake.rows.extend([part, *others])
+        before = [dict(row) for row in self.fake.rows]
+        output = self.board_now("--dry-run")
+        self.assertIn(f"puzzles 12/1 {title} -> done", output)
+        self.assertNotIn("no hand-ticked", output)
+        self.assertNotIn("no items", output)
+        self.assertEqual(self.fake.rows, before)
+        self.board_now()
+        self.assertEqual(part["date"], str(TODAY))
+        self.assertEqual(part["notes"], "link\n\n[Result · 12/1 done · auto-checked]\nChecked after your tick.\n"
+                         f"{chapter}: 10 of 10 tried · right first try 10/10 · median 40 s/problem")
+        self.assertEqual(others, before[-len(others):])
+        self.assertIn("no hand-ticked", self.board_now())
+        self.assertEqual(self.board.calls, ["books", "books"])
+
+    def test_ticked_part_scores_only_the_seven_tried_problems(self):
+        serve_books(self.board, {f"r{n}": [book_attempt(ok=n not in (13, 15))] for n in range(11, 18)})
+        part = dict(item("part", BOOK_PART, completed=True), completed_at="2026-12-01T09:00:00Z")
+        self.fake.rows.append(part)
+        self.board_now()
+        self.assertEqual(part["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
+                         "Short Endings: 7 of 10 tried · right first try 5/7 · median 40 s/problem · missed: problems 13, 15")
+
+    def test_ticked_again_explains_no_previous_misses_in_an_untried_chapter(self):
+        serve_books(self.board, {})
+        again = dict(item("again", BOOK_AGAIN, TODAY, completed=True), completed_at="2026-12-01T09:00:00Z")
+        self.fake.rows.append(again)
+        self.board_now()
+        self.assertEqual(again["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
+                         "No problem of this chapter was missed before 12/1.")
+
+    def test_drills_and_books_share_one_update_even_when_no_book_problem_was_tried(self):
+        self.puzzle.update(completed=True, completed_at="2026-12-01T09:00:00Z")
+        serve_books(self.board, {"r1": [book_attempt()]})
+        part = dict(item("part", BOOK_PART, completed=True), completed_at=self.puzzle["completed_at"])
+        self.fake.rows.append(part)
+        output = self.board_now()
+        self.assertIn("puzzles: 2026-12-01..2026-12-01 checked (1 done)", output)
+        self.assertIn("Checked after your tick.\nTactic or not?:", self.puzzle["notes"])
+        self.assertEqual(part["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n"
+                         "Checked after your tick.\nnothing found in the records")
+        self.assertEqual(self.board.calls, ["safety", "deck", "scan", "endgame", "lines", "books"])
+        self.assertEqual([cmd for cmd, _ in self.fake.commands], ["show", "update"])
+
+    def test_unavailable_books_do_not_prevent_checking_drills_or_retrying_a_tick(self):
+        self.puzzle.update(completed=True, completed_at="2026-12-01T09:00:00Z")
+        again = dict(item("again", BOOK_AGAIN, TODAY, completed=True), completed_at=self.puzzle["completed_at"])
+        self.fake.rows.append(again)
+        self.assertIn(f"puzzles: books unavailable ({cd.NOT_ON_BOARD})", self.board_now())
+        self.assertIn("Checked after your tick.", self.puzzle["notes"])
+        self.assertEqual(again["notes"], "link")
+        before = book_attempt("2026-11-30T09:00:00Z", False)
+        serve_books(self.board, {"r1": [before, book_attempt()], "r2": [before, book_attempt("2026-12-02T03:00:00")]})
+        self.board_now()
+        self.assertEqual(again["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n"
+                         "Short Endings, missed ones: 1 of 2 tried · right now 1/1 · median 40 s/problem")
+        self.assertEqual(self.board.calls, ["safety", "deck", "scan", "endgame", "lines", "books", "books"])
+
+    def test_board_now_skips_open_or_already_booked_items(self):
+        self.assertIn("board-now", self.board_now())
+        self.puzzle.update(completed=True, completed_at="2026-12-01T09:00:00Z", notes="[Result · 12/1 done]")
+        self.assertIn("board-now", self.board_now())
+        self.assertEqual(self.board.calls, [])
+        self.assertFalse(any(cmd != "show" for cmd, _ in self.fake.commands))
+
+    def test_board_now_refuses_near_close(self):
+        with self.assertRaises(SystemExit) as raised:
+            self.board_now(time="02:45")
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(self.fake.commands, [])
+
+
 class BoardDrillsTest(FakeCloseTestCase):
     def setUp(self):
         super().setUp()
@@ -6548,14 +8850,13 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.board.put("scan", [], {"a": {"history": [scan_attempt(at, "no_tactic", "no_tactic")]}}, {str(DAY): 1})
         self.board.put("safety", [], {"b": {"history": [safety_attempt(at, "safe", "safe")]}}, {str(DAY): 1})
         endgame = {"at": at, "ok": True, "goal": "draw", "secs": 37}
-        reply = {"at": at, "ok": False, "kind": "reply", "answer": "b1a3", "expected": "b1c3", "secs": 4}
+        reply = {"at": at, "ok": False, "kind": "reply", "answer": "b1a3", "expected": "b1c3", "secs": 4, "plies": 4}
         self.board.put("endgame", [], {"e": {"history": [endgame]}}, {str(DAY): 1})
         self.board.put("lines", [], {"l": {"history": [reply]}}, {str(DAY): 1})
         self.puzzle = dict(item("board", "Chess Coach Board drills"), list="Puzzles")
         self.fake.rows.append(self.puzzle)
         self.backup = Path(cd.DELETED_DIR) / "2026-12-01.tsv"
         self.lines = [
-            "Threats: " + THREATS_DONE.split("\n")[1],
             "Tactic or not?: 1 answered of 1 served · right first try 1/1 (tactic 0/0, called 0/0 · no tactic 1/1) · false alarms 0 · median 20 s/card",
             "Safety: 1 answered of 1 served · right first try 1/1 (unsafe 0/0, flagged 0/0 · safe 1/1) · false alarms 0 · median 10 s/card",
             "From your games: " + DECK_DONE.split("\n")[1],
@@ -6563,13 +8864,14 @@ class BoardDrillsTest(FakeCloseTestCase):
             "Line vision: 1 answered of 1 served · " + DrillCloseTest.LINES_ONE,
         ]
 
-    def test_all_six_done_write_one_ordered_result(self):
+    def test_all_five_done_write_one_ordered_result(self):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.apply(ck_result([]))
         self.assertTrue(self.puzzle["completed"])
         self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
         self.assertIn("puzzles 12/1 Chess Coach Board drills -> done", out.getvalue().splitlines())
         self.assertIn("puzzles: 2026-12-01..2026-12-01 checked (1 done)", self.logged)
+        self.assertEqual(self.board.calls, ["safety", "deck", "scan", "endgame", "lines"])
 
     def test_unstarted_endgames_prevent_completion(self):
         self.board.put("endgame", [], {}, {str(DAY): 3})
@@ -6598,7 +8900,7 @@ class BoardDrillsTest(FakeCloseTestCase):
         endgame["docs"]["e3"] = {"history": [{"at": "2026-12-01T18:02:00", "ok": True, "goal": "draw", "secs": 39}]}
         self.apply(ck_result([]))
         self.assertTrue(self.puzzle["completed"])
-        self.lines[4] = "Endgames: 3 answered of 3 served · right first try 2/3 (win 0/1 · draw 2/2) · median 38 s/card"
+        self.lines[3] = "Endgames: 3 answered of 3 served · right first try 2/3 (win 0/1 · draw 2/2) · median 38 s/card"
         self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
 
     def test_no_endgames_or_lines_due_counts_as_nothing_to_do(self):
@@ -6606,7 +8908,7 @@ class BoardDrillsTest(FakeCloseTestCase):
             self.board.put(mode, [], {}, {str(DAY): 0})
         self.apply(ck_result([]))
         self.assertTrue(self.puzzle["completed"])
-        self.lines[4:] = ["Endgames: no cards served", "Line vision: no cards served"]
+        self.lines[3:] = ["Endgames: no cards served", "Line vision: no cards served"]
         self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
 
     def test_unstarted_lines_prevent_completion_with_an_empty_endgame_queue(self):
@@ -6645,12 +8947,12 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.assertTrue(self.puzzle["completed"])
         self.assertIn("Endgames: 10 answered · right first try 10/10", self.puzzle["notes"])
 
-    def test_short_scan_is_deleted_with_all_six_progress_lines(self):
+    def test_short_scan_is_deleted_with_all_five_progress_lines(self):
         self.board.answers["scan"]["queue"][str(DAY)] = 2
         self.apply(ck_result([]))
         self.assertFalse(self.puzzle["completed"])
         self.assertNotIn(self.puzzle, self.fake.rows)
-        self.lines[1] = self.lines[1].replace("of 1 served", "of 2 served")
+        self.lines[0] = self.lines[0].replace("of 1 served", "of 2 served")
         self.assertEqual(self.backup.read_text(encoding="utf-8"),
                          "2026-12-01\tChess Coach Board drills\tlink\\n\\n[Progress · 12/1]\\n"
                          + "\\n".join(self.lines) + "\tPuzzles\tboard\n")
@@ -6668,7 +8970,7 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.board.put("deck", [], {}, {str(DAY): {"due": 0, "new": 0}})
         self.apply(ck_result([]))
         self.assertTrue(self.puzzle["completed"])
-        self.lines[3] = "From your games: no cards due"
+        self.lines[2] = "From your games: no cards due"
         self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
 
     def test_new_cards_without_due_cards_prevent_completion(self):
@@ -6678,14 +8980,14 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.assertNotIn(self.puzzle, self.fake.rows)
         self.assertIn("From your games: not started", self.backup.read_text(encoding="utf-8"))
 
-    def test_one_threat_answer_counts_even_with_zero_queues(self):
-        self.board.put("threats", [], {"t": self.board.doc("threats", "thr-900000000001-17")}, {str(DAY): 0})
-        for mode in ("scan", "safety", "endgame", "lines"):
+    def test_one_tactic_or_not_answer_counts_even_with_zero_queues(self):
+        self.board.answers["scan"]["queue"][str(DAY)] = 0
+        for mode in ("safety", "endgame", "lines"):
             self.board.put(mode, [], {}, {str(DAY): 0})
         self.board.put("deck", [], {}, {str(DAY): {"due": 0, "new": 0}})
         self.apply(ck_result([]))
         self.assertTrue(self.puzzle["completed"])
-        self.assertIn("[Result · 12/1 done · auto-checked]\nThreats: 1 answered", self.puzzle["notes"])
+        self.assertIn("[Result · 12/1 done · auto-checked]\nTactic or not?: 1 answered", self.puzzle["notes"])
 
     def test_unopened_deck_prevents_completion(self):
         self.board.put("deck", [], {})
@@ -6702,7 +9004,7 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.assertIn("Tactic or not?: not started", self.backup.read_text(encoding="utf-8"))
 
     def test_empty_queues_alone_do_not_earn_a_tick_or_progress(self):
-        for mode in ("threats", "scan", "safety", "endgame", "lines"):
+        for mode in ("scan", "safety", "endgame", "lines"):
             self.board.put(mode, [], {}, {str(DAY): 0})
         self.board.put("deck", [], {}, {str(DAY): {"due": 0, "new": 0}})
         self.apply(ck_result([]))
@@ -6711,7 +9013,7 @@ class BoardDrillsTest(FakeCloseTestCase):
 
     def test_empty_queues_do_not_earn_partial_credit(self):
         cd.save_json(cd.PLAN_PATH, dict(self.plan, partial_min_share=0.5))
-        for mode in ("threats", "scan", "safety", "endgame", "lines"):
+        for mode in ("scan", "safety", "endgame", "lines"):
             self.board.put(mode, [], {}, {str(DAY): 0})
         self.board.put("deck", [], {}, {str(DAY): {"due": 0, "new": 0}})
         self.apply(ck_result([]))
@@ -6736,6 +9038,76 @@ class BoardDrillsTest(FakeCloseTestCase):
         self.assertEqual(cd.load_json(cd.STATE_PATH, {})["closed_through"], str(DAY))
         self.assertIn(self.puzzle, self.fake.rows)
         self.assertEqual((self.puzzle["completed"], self.puzzle["notes"]), (False, "link"))
+
+    def failed_board_close(self):
+        self.board.failures["lines"] = ValueError("offline")
+        self.apply(ck_result([]))
+        self.assertIn("left open: 1 (readout failed)", self.logged)
+        self.assertIn(self.puzzle, self.fake.rows)
+        self.assertFalse(self.puzzle["completed"])
+        self.logged.clear()
+        self.board.calls.clear()
+        self.board.failures.clear()
+
+    def test_late_board_done(self):
+        self.failed_board_close()
+        self.fake.rows.append(dict(self.puzzle, id="next", date=str(TODAY)))
+        self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertIn(self.puzzle, self.fake.rows)
+        self.assertTrue(self.puzzle["completed"])
+        self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
+        self.assertEqual(self.board.calls.count("lines"), 1)
+
+    def test_late_board_short(self):
+        self.board.answers["lines"]["queue"][str(DAY)] = 2
+        self.failed_board_close()
+        self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertNotIn(self.puzzle, self.fake.rows)
+        self.assertIn("[Progress · 12/1]\\nTactic or not?: ", self.backup.read_text())
+        self.assertIn("Line vision: 1 answered of 2 served", self.backup.read_text())
+
+    def test_late_board_still_unread(self):
+        self.failed_board_close()
+        self.board.failures["lines"] = ValueError("still offline")
+        self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertIn("puzzles: lines unavailable (still offline)", self.logged)
+        self.assertIn("left open: 1 (readout failed)", self.logged)
+        self.assertIn(self.puzzle, self.fake.rows)
+        self.assertEqual((self.puzzle["completed"], self.puzzle["notes"]), (False, "link"))
+        self.assertFalse(self.backup.exists())
+
+    def test_late_board_owner_edit(self):
+        self.failed_board_close()
+        self.board.answers["safety"]["queue"][str(DAY)] = 2
+        edited = dict(self.puzzle, notes="Owner edit")
+
+        def edit(months, user):
+            self.puzzle["notes"] = edited["notes"]
+            return []
+
+        with mock.patch.object(cd, "fetch_rapid_games", edit):
+            self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+        self.assertIn(edited, self.fake.rows)
+        self.assertFalse(self.backup.exists())
+        self.assertIn("skipped: 1 item(s) changed during the close", self.logged)
+
+    def test_late_board_with_chess_king_cards_counts_them_like_all_others(self):
+        # An earlier deck also dealt missed Chess King tasks (made-up ids). A board that has dropped them from its
+        # records still returns their answers: the same count and score, the missed one is then named by its id.
+        game = {"id": "mis-900000000009-11", "played_san": "Rd1", "best_san": "Rd8#"}
+        cards = [{"id": "external:ck-98-970302", "best_san": "Rd8#", "label": "Chess King"},
+                 {"id": "external:ck-98-970303", "best_san": "Qxh7+", "label": "Chess King"}]
+        right, wrong = (deck_attempt("2026-12-01T09:00:00Z", ok) for ok in (True, False))
+        docs = {game["id"]: {"history": [right]}, cards[0]["id"]: {"history": [right]}, cards[1]["id"]: {"history": [wrong]}}
+        for known, missed in ((cards, "Qxh7+ (Chess King)"), ([], "external:ck-98-970303")):
+            with self.subTest(known=len(known)):
+                self.puzzle.update(completed=False, notes="link")
+                cd.save_json(cd.STATE_PATH, {"closed_through": "2026-12-13", "carry": {}})
+                self.board.put("deck", [game, *known], docs, {str(DAY): {"due": 2, "new": 1}})
+                self.apply(dict(ck_result([]), at="2026-12-15T03:10:00+09:00"), today="2026-12-15")
+                self.lines[2] = f"From your games: 3 answered of 3 (2 due + 1 new) · right first try 2/3 · median 8 s/card · missed cards: {missed}"
+                self.assertTrue(self.puzzle["completed"])
+                self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
 
     def test_missing_lines_keeps_the_item_open(self):
         del self.board.answers["lines"]
@@ -6767,14 +9139,14 @@ class BoardDrillsTest(FakeCloseTestCase):
 
     def test_hand_tick_keeps_the_part_lines(self):
         self.puzzle["completed"] = True
-        old = dict(item("old", "Threat quiz ×10"), list="Puzzles")
+        old = dict(item("old", "Tactic or not? ×10"), list="Puzzles")
         self.fake.rows.append(old)
         self.board.put("safety", [], {}, {str(DAY): 10})
         self.apply(ck_result([]))
-        self.lines[2] = "Safety: not started"
-        self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\n" + "\n".join(self.lines))
+        self.lines[1] = "Safety: not started"
+        self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 auto-checked] (ticked by hand)\nChecked after your tick.\n" + "\n".join(self.lines))
         self.assertTrue(old["completed"])
-        self.assertEqual(old["notes"], "link\n\n" + THREATS_DONE)
+        self.assertEqual(old["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + self.lines[0].split(": ", 1)[1])
 
     def test_open_item_with_existing_result_is_deleted_like_per_drill_items(self):
         self.puzzle["notes"] = "link\n\n[Result · 12/1 done · auto-checked]\nold"
@@ -6811,13 +9183,110 @@ class BoardDrillsTest(FakeCloseTestCase):
     def test_retired_items_and_two_board_days_share_each_readout(self):
         earlier = item("earlier", self.puzzle["title"], day=datetime.date(2026, 11, 30), completed=True)
         old = [item(str(n), slot["name"], completed=True) for n, slot in enumerate(BOARD_PLAN["paused_slots"])]
-        # The separate Chess King deck export checks its own newly written cards after puzzle settlement.
         cd.check_puzzles(self.plan, {"closed_through": "2026-11-29"}, [earlier, self.puzzle] + old, {}, TODAY, cd.settings(self.plan))
-        self.assertEqual(old[0]["notes"], "link\n\n" + THREATS_DONE)
+        self.assertEqual(old[0]["notes"], "link\n\n[Result · 12/1 done · auto-checked]\nChecked after your tick.\n" + self.lines[0].split(": ", 1)[1])
         self.assertTrue(all("[Result · 12/1 done · auto-checked]" in row["notes"] for row in old))
         self.assertIn("[Result · 11/30", earlier["notes"])
         self.assertEqual(self.puzzle["notes"], "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines))
-        self.assertEqual(Counter(self.board.calls), Counter(threats=1, scan=1, safety=1, deck=1, endgame=1, lines=1))
+        self.assertEqual(Counter(self.board.calls), Counter(scan=1, safety=1, deck=1, endgame=1, lines=1))
+
+    def test_threats_are_never_asked_for_whether_the_board_offers_them_or_not(self):
+        # A board that still has the Threats drill, with no answer that day, and one that no longer knows the mode.
+        for offered in (True, False):
+            with self.subTest(offered=offered):
+                self.board.answers.pop("threats", None)
+                if offered:
+                    self.board.put("threats", [], {}, {str(DAY): 10})
+                self.board.calls.clear()
+                ops, failed = {}, set()
+                report = cd.check_puzzles(self.plan, {"closed_through": "2026-11-30"}, [dict(self.puzzle)], ops, TODAY,
+                                          cd.settings(self.plan), failed)
+                self.assertEqual(ops, {"board": {"id": "board", "completed": True,
+                                                 "body": "link\n\n[Result · 12/1 done · auto-checked]\n" + "\n".join(self.lines)}})
+                self.assertEqual((report, failed), (["puzzles: 2026-12-01..2026-12-01 checked (1 done)"], set()))
+                self.assertEqual(self.board.calls, ["safety", "deck", "scan", "endgame", "lines"])
+
+    # The instruction part of an item from the days when Threats was the first of six drills.
+    SIX_PART_TEXT = (
+        "Chess Coach Board → Puzzles → Solve. Do all six before Chess King. No topic is given here, like in a real game. Phone: same Wi-Fi as the Mac. When done, tick this item.\n"
+        "1. Threats → today's 10 cards. After their move, tap the piece or square they are after (your king if it's mate), or tap No threat.\n"
+        "2. Tactic or not? → today's 10 cards. Call Tactic or No tactic, then play the line when there is one.\n"
+        "3. Safety → today's 10 cards. For each move, tap Safe, or tap Unsafe and then the piece you lose (your king if it's mate).\n"
+        "4. From your games → today's cards, at most 30 (reviews plus up to 10 new cards).\n"
+        "5. Endgames → today's cards (up to 10). Play out each ending against the engine to keep the win or hold the draw.\n"
+        "6. Line vision → today's cards (up to 10). Read the moves and picture the position. Tap the hanging piece, or tap the best move's start square and then its destination.\n"
+        "Why: practice spotting tactics and calculating replies "
+        "before you know the topic."
+    )
+    FIVE_LINES = (
+        "[Result · 12/1 done · auto-checked]\n"
+        "Tactic or not?: 10 answered · right first try 6/10 (tactic 2/5, called 3/5 · no tactic 4/5) · false alarms 1 · median 17 s/card · "
+        "missed tactic: Qxc6 (wins material) · Nf7+ (fork)\n"
+        "Safety: 10 answered · right first try 6/10 (unsafe 3/6, flagged 4/6 · safe 3/4) · false alarms 1 · median 10 s/card · "
+        "missed unsafe: f3 (allowed mate) · Bb5 (hung a piece) · Qh5 (hung a piece)\n"
+        "From your games: 13 answered of 13 (3 due + 10 new) · right first try 9/13 · median 8 s/card · "
+        "missed cards: Nd2 (played Kh2 in 6.5s) · Nd6 (played Kh6 in 10.5s) · Nd1 (played Kh1 in 13.5s) +1 more\n"
+        "Endgames: 10 answered · right first try 7/10 (win 3/5 · draw 4/5) · median 42 s/card\n"
+        "Line vision: 10 answered · right first try 7/10 (4 half-moves 3/5 · 3 half-moves 4/5) · median 9 s/card"
+    )
+
+    def six_part_day(self):
+        # 12/1 under the old rule: the other five drills were done and Threats stood at 6 of 10. The old close has been
+        # over the day already (closed_through) and left the item open.
+        ScanCloseTest.serve(self, ScanCloseTest.day(self).items(), {str(DAY): 10})
+        SafetyCloseTest.serve(self, SafetyCloseTest.day(self).items(), queue={str(DAY): 10})
+        DrillCloseTest.serve(self, 10, {str(DAY): 10})
+        six = {f"thr-{n}": {"history": [{"at": f"2026-12-01T09:0{n}:00Z", "ok": True, "expected": "none", "answer": "none"}]}
+               for n in range(6)}
+        self.board.put("threats", [], six, {str(DAY): 10})
+        self.puzzle["notes"] = self.SIX_PART_TEXT
+        cd.save_json(cd.STATE_PATH, {"closed_through": str(DAY), "carry": {}})
+
+    def late_close(self):
+        self.apply(dict(ck_result([]), at="2026-12-03T03:10:00+09:00"), today="2026-12-03")
+
+    def test_an_open_item_of_the_six_drill_days_is_ticked_late_with_threats_at_six_of_ten(self):
+        self.six_part_day()
+        self.late_close()
+        self.assertIn(self.puzzle, self.fake.rows)
+        self.assertTrue(self.puzzle["completed"])
+        self.assertEqual(self.puzzle["notes"], self.SIX_PART_TEXT + "\n\n" + self.FIVE_LINES)
+        self.assertIn("puzzles: 2026-12-01..2026-12-02 checked (1 done)", self.logged)
+        self.assertNotIn("threats", self.board.calls)
+        self.assertFalse(self.backup.exists())
+
+    def test_an_open_item_of_the_six_drill_days_is_ticked_late_by_a_board_without_threats(self):
+        self.six_part_day()
+        del self.board.answers["threats"]
+        self.late_close()
+        self.assertEqual((self.puzzle["completed"], self.puzzle["notes"]), (True, self.SIX_PART_TEXT + "\n\n" + self.FIVE_LINES))
+        self.assertFalse(any("unavailable" in line or "left open" in line for line in self.logged))
+
+    def test_lines_about_threats_from_an_earlier_close_stay_below_an_item(self):
+        # An item brought back from the day's backup carries the progress lines of the old close, Threats first.
+        # The ticked item of the day before keeps its old result as it is.
+        self.six_part_day()
+        progress = "[Progress · 12/1]\nThreats: 6 answered · right first try 6/6 (no threat 6/6)\nTactic or not?: 10 answered"
+        self.puzzle["notes"] += "\n\n" + progress
+        old_result = "[Result · 11/30 done · auto-checked]\nThreats: 10 answered · right first try 9/10 (threat 5/6 · no threat 4/4)"
+        ticked = dict(item("ticked", self.puzzle["title"], DAY - datetime.timedelta(days=1), completed=True,
+                           notes=self.SIX_PART_TEXT + "\n\n" + old_result), list="Puzzles")
+        before = dict(ticked)
+        self.fake.rows.append(ticked)
+        self.late_close()
+        self.assertTrue(self.puzzle["completed"])
+        self.assertEqual(self.puzzle["notes"], self.SIX_PART_TEXT + "\n\n" + progress + "\n\n" + self.FIVE_LINES)
+        self.assertIn(before, self.fake.rows)
+
+    def test_an_open_item_of_the_six_drill_days_with_a_short_drill_is_not_ticked(self):
+        self.six_part_day()
+        DrillCloseTest.serve(self, 9, {str(DAY): 10})
+        self.late_close()
+        self.assertFalse(self.puzzle["completed"])
+        self.assertNotIn(self.puzzle, self.fake.rows)
+        backup = self.backup.read_text(encoding="utf-8")
+        self.assertIn("\\n\\n[Progress · 12/1]\\nTactic or not?: 10 answered", backup)
+        self.assertIn("\\nEndgames: 9 answered", backup)
 
     def test_fill_adds_the_board_only_to_empty_dates(self):
         self.fake.rows = [item("g", "Rapid game 1", TODAY)]
@@ -6839,8 +9308,8 @@ def expanded_plan():
         template.append({"name": "Chess Coach Board drills", "body": "@board_drills", "category": "puzzles"})
         if template is sunday:
             template.append({"name": "Weekly check", "body": "@weekly_check", "category": "general"})
-        template.append({"name": "Mate defense ×10", "aliases": ["Simple Defense mate ×10"], "body": "@ck_mate_defense",
-                         "category": "puzzles", "weekdays": [0, 2, 4, 6]})
+        template.append({"name": "Chess King: Mate defense 10 tasks", "aliases": ["Mate defense ×10", "Simple Defense mate ×10"],
+                         "body": "@ck_mate_defense", "category": "chess_king", "weekdays": [0, 2, 4, 6]})
     return plan
 
 
@@ -6866,16 +9335,32 @@ class PlanFileTest(unittest.TestCase):
     def test_plan_requires_the_full_puzzle_target(self):
         self.assertEqual(cd.settings(self.plan)["partial_min_share"], 1.0)
 
-    def test_board_drills_text_requires_all_six(self):
+    def test_board_drills_text_requires_all_five(self):
         lines = self.plan["texts"]["board_drills"].splitlines()
-        self.assertIn("Do all six before Chess King.", lines[0])
-        for index, name in enumerate(cd.BOARD_PARTS.values(), 1):
-            self.assertTrue(lines[index].startswith(f"{index}. {name} → "), lines[index])
-        self.assertEqual(lines[5:-1], [
-            "5. Endgames → today's cards (up to 10). Play out each ending against the engine to keep the win or hold the draw.",
-            "6. Line vision → today's cards (up to 10). Read the moves and picture the position. Tap the hanging piece, or tap the best move's start square and then its destination.",
+        self.assertEqual(lines[0], "Chess Coach Board → Today. Do all five before Chess King.")
+        self.assertEqual(lines[1:4], [f"{n}. {self.plan['texts'][key].splitlines()[0].split(' → ', 2)[2]}"
+                                      for n, key in enumerate(("forcing_scan", "safety_check", "mistake_deck"), 1)])
+        self.assertEqual(lines[4:], [
+            "4. Endgames → Play out each ending against the engine to keep the win or hold the draw.",
+            "5. Line vision → Picture the position after the moves without moving the pieces. Tap the best move's start and end squares.",
+            "Why: Practice spotting tactics and calculating replies before you know the topic.",
         ])
-        self.assertTrue(lines[-1].startswith("Why:"))
+
+    def test_the_close_asks_for_the_five_drills_of_the_board_text_in_its_order(self):
+        names = ["Tactic or not?", "Safety", "From your games", "Endgames", "Line vision"]
+        self.assertEqual(list(cd.BOARD_PARTS.values()), names)
+        numbered = [line.split(" → ")[0] for line in self.plan["texts"]["board_drills"].splitlines() if line[0].isdigit()]
+        self.assertEqual(numbered, [f"{n}. {name}" for n, name in enumerate(names, 1)])
+        self.assertEqual(set(cd.PUZZLE_SOURCES), set(cd.BOARD_PARTS))
+        self.assertEqual(sorted(mode for mode, _ in cd.PUZZLE_SOURCES.values()), ["deck", "endgame", "lines", "safety", "scan"])
+
+    def test_the_plan_has_no_text_or_slot_of_the_threats_drill(self):
+        texts = self.plan["texts"]
+        self.assertNotIn("threat_quiz", texts)
+        slots = [slot for template in self.plan["templates"].values() for slot in template] + self.plan["paused_slots"]
+        self.assertEqual({slot["body"][1:] for slot in slots if slot.get("body", "").startswith("@")} - set(texts), set())
+        for key in ("board_drills", "forcing_scan", "safety_check", "mistake_deck"):
+            self.assertNotIn("Threats", texts[key], key)
 
     def test_example_plan_has_no_daily_recaps(self):
         for template in self.plan["templates"].values():
@@ -6890,7 +9375,7 @@ class PlanFileTest(unittest.TestCase):
         videos = [(entry["name"], 0) for entry in queues["commute_video"][0]["items"]]
         games = ["Rapid 15+10 · game 1", "Rapid 15+10 · game 2", "(optional) Rapid game 3"]
         puzzles = ["Chess Coach Board drills"]
-        mate = ["Mate defense ×10"]
+        mate = ["Chess King: Mate defense 10 tasks"]
         fills = [
             games + [queues["weekday_lesson"][0]["name"]] + self.CK_NAMES + puzzles + mate,
             [entry["name"] for entry in queues["sat_book"][:2]] + games
@@ -6958,7 +9443,7 @@ class PlanFileTest(unittest.TestCase):
                 self.assertIn(slot["category"], self.plan["lists"], slot)
 
     def test_slots_map_to_the_agreed_categories(self):
-        by_body = {"@game": "games", "@game3": "games", "@ck": "chess_king", "@board_drills": "puzzles", "@ck_mate_defense": "puzzles"}
+        by_body = {"@game": "games", "@game3": "games", "@ck": "chess_king", "@board_drills": "puzzles", "@ck_mate_defense": "chess_king"}
         by_queue = {"commute_video": "videos", "weekday_lesson": "study", "sat_lesson": "study", "sat_course": "study",
                     "sun_lesson": "study", "sat_book": "study"}
         for template in self.plan["templates"].values():
@@ -6970,22 +9455,21 @@ class PlanFileTest(unittest.TestCase):
                 else:
                     self.assertEqual((slot["name"], slot["category"]), ("Weekly check", "general"))
 
-    def test_board_drills_replace_four_retired_slots_and_leave_mate_separate(self):
-        threat = {"name": "Threat quiz ×10", "aliases": [], "body": "@threat_quiz", "category": "puzzles"}
+    def test_board_drills_replace_three_retired_slots_and_leave_mate_separate(self):
         tactic = {"name": "Tactic or not? ×10", "aliases": ["Forcing scan ×10"], "body": "@forcing_scan", "category": "puzzles"}
         safety = {"name": "Safety check ×10", "body": "@safety_check", "category": "puzzles"}
         deck = {"name": "Mistake review", "aliases": [], "body": "@mistake_deck", "category": "puzzles"}
         board = {"name": "Chess Coach Board drills", "body": "@board_drills", "category": "puzzles"}
-        mate = {"name": "Mate defense ×10", "aliases": ["Simple Defense mate ×10"], "body": "@ck_mate_defense",
-                "category": "puzzles", "weekdays": [0, 2, 4, 6]}
+        mate = {"name": "Chess King: Mate defense 10 tasks", "aliases": ["Mate defense ×10", "Simple Defense mate ×10"],
+                "body": "@ck_mate_defense", "category": "chess_king", "weekdays": [0, 2, 4, 6]}
         for name, template in self.plan["templates"].items():
             puzzles = [slot for slot in template if slot.get("category") == "puzzles"]
-            self.assertEqual(puzzles, [board, mate], name)
+            self.assertEqual(puzzles, [board], name)
             at = template.index(board)
             self.assertEqual(template[at - 1]["body"], "@ck", name)
             self.assertNotIn("@ck", [slot.get("body") for slot in template[at:]], name)
-            self.assertEqual(template[-1], puzzles[-1], name)
-        self.assertEqual(self.plan["paused_slots"], [threat, tactic, safety, deck])
+            self.assertEqual(template[-1], mate, name)
+        self.assertEqual(self.plan["paused_slots"], [tactic, safety, deck])
         self.assertEqual(self.plan["markers"]["paused"], ["Paused"])
         config = cd.settings(self.plan)
         puzzle = item("board", board["name"])
@@ -6996,17 +9480,14 @@ class PlanFileTest(unittest.TestCase):
         texts = self.plan["texts"]
         for key, text in texts.items():
             self.assertNotIn("://", text, key)
-        for key, label in (("threat_quiz", "Threats"), ("forcing_scan", "Tactic or not?"), ("safety_check", "Safety")):
+        for key, label in (("forcing_scan", "Tactic or not?"), ("safety_check", "Safety")):
             lines = texts[key].splitlines()
-            self.assertTrue(lines[0].startswith(f"Chess Coach Board → Puzzles → Solve → {label} → 10 cards."))
-            self.assertEqual(lines[1], "Do the three board drills (Threats, Tactic or not?, Safety) before Chess King. "
-                                       "No topic is given here, like in a real game.")
-            self.assertTrue(lines[2])
-        self.assertIn("No threat", texts["threat_quiz"])
+            self.assertTrue(lines[0].startswith(f"Chess Coach Board → Today → {label} → "))
+            self.assertEqual(lines[1], "Do the two board drills (Tactic or not?, Safety) before Chess King.")
+            self.assertTrue(lines[2].startswith("Why: "))
         self.assertIn("Tactic or No tactic", texts["forcing_scan"])
         self.assertIn("Safe or Unsafe", texts["safety_check"])
-        self.assertIn("From your games", texts["mistake_deck"])
-        self.assertIn("(reviews plus up to 10 new cards)", texts["mistake_deck"])
+        self.assertTrue(texts["mistake_deck"].startswith("Chess Coach Board → Today → From your games → "))
 
     def test_expanded_day_routes_items_by_category(self):
         config = cd.settings(self.plan)
@@ -7019,7 +9500,7 @@ class PlanFileTest(unittest.TestCase):
 
     def test_skipped_slots_preserve_the_queue_and_carried_round_for_the_next_fill(self):
         queued = {"queue": "weekday_lesson", "weekdays": [2]}
-        limited_round = dict(SLOTS[5], weekdays=[2])
+        limited_round = dict(SLOTS[4], weekdays=[2])
         self.plan["templates"]["weekday"] = [queued, limited_round, SLOTS[0]]
         config = cd.settings(self.plan)
         carried = {"name": "Chess King 10 tasks ①", "body": "carried round"}
@@ -7045,7 +9526,8 @@ class PlanFileTest(unittest.TestCase):
         for day in self.CK_DAYS:
             with self.subTest(day=day):
                 rows = add_days.build_day(self.plan, {}, day, config)
-                self.assertEqual([row[1] for row in rows if row[3] == "Chess King"], self.CK_NAMES)
+                mate = ["Chess King: Mate defense 10 tasks"] if day.weekday() in (0, 2, 4, 6) else []
+                self.assertEqual([row[1] for row in rows if row[3] == "Chess King"], self.CK_NAMES + mate)
                 titles = [row[1] for row in rows]
                 quiz = titles.index("Chess Coach Board drills")
                 self.assertEqual(titles[quiz - 3:quiz], self.CK_NAMES)
@@ -7200,6 +9682,16 @@ class HandChangedShiftTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             lines = cd.shift_streams(PLAN, state, items, ops, additions, TODAY, ahead or self.NOTHING_AHEAD, CONFIG)
         return ops, additions, state, lines
+
+    @live_courses
+    def test_carry_keeps_the_selected_chapter_and_band(self):
+        title, notes = cd.course_round([30, 40], CONFIG, course=162)
+        past = item("past", title, DAY, notes=notes)
+        slot = item("slot", "Chess King 10 tasks ①", TODAY + datetime.timedelta(days=1), notes="c")
+        ops, _, _, _ = self.shift([past, slot])
+        self.assertEqual(ops["slot"], {"id": "slot", "newName": title, "body": notes + "\n(moved from 12/1)"})
+        self.assertIn("If the app hides the course, set its filter to ELO 600 to 1000, category Basic training.", slot["notes"])
+        self.assertEqual((cd.round_course(slot, CONFIG), cd.round_band(slot["notes"], CONFIG)), (162, (30, 40)))
 
     def test_positional_shift_accepts_chess_king_dates_and_returns_four_field_additions(self):
         dates = [TODAY + datetime.timedelta(days=n) for n in (1, 2)]
@@ -7876,7 +10368,7 @@ class CourseOrderTest(unittest.TestCase):
 
 
 class ReplayTest(unittest.TestCase):
-    def test_board_attempts_count_toward_the_training_day_that_starts_at_three(self):
+    def test_board_attempts_count_toward_the_training_day_that_starts_at_the_day_start(self):
         day = lambda stamp: cd.attempt_day(stamp, CONFIG)
         self.assertEqual(day("2026-12-01T16:00:00.000Z"), datetime.date(2026, 12, 1))
         self.assertEqual(day("2026-12-01T17:59:59.999Z"), datetime.date(2026, 12, 1))
@@ -7891,6 +10383,35 @@ class ReplayTest(unittest.TestCase):
         self.assertEqual(cd.attempt_day("2026-12-01T05:00:00", utc), datetime.date(2026, 12, 1))
         self.assertEqual(cd.attempt_day("2026-12-01T02:59:59", utc), datetime.date(2026, 11, 30))
         self.assertEqual(cd.attempt_day("2026-12-01T03:00:00", CONFIG), datetime.date(2026, 12, 1))
+
+    def test_close_window_opens_the_lead_before_the_day_start_and_ends_45_minutes_after_it(self):
+        # The plan's timezone never matters: the window is on the clock of the given moment, with or without an offset.
+        cases = [
+            (3, 15, "2026-12-02T02:45", "2026-12-02T03:45"),
+            (3, 20, "2026-12-02T02:40", "2026-12-02T03:45"),
+            (3, 30, "2026-12-02T02:30", "2026-12-02T03:45"),
+            (5, 15, "2026-12-02T04:45", "2026-12-02T05:45"),
+            (5, 20, "2026-12-02T04:40", "2026-12-02T05:45"),
+            (5, 30, "2026-12-02T04:30", "2026-12-02T05:45"),
+            (0, 15, "2026-12-01T23:45", "2026-12-02T00:45"),
+            (0, 20, "2026-12-01T23:40", "2026-12-02T00:45"),
+            (0, 30, "2026-12-01T23:30", "2026-12-02T00:45"),
+            (23, 15, "2026-12-01T22:45", "2026-12-01T23:45"),
+            (23, 20, "2026-12-01T22:40", "2026-12-01T23:45"),
+            (23, 30, "2026-12-01T22:30", "2026-12-01T23:45"),
+        ]
+        minute, second, night = [datetime.timedelta(seconds=seconds) for seconds in (60, 1, 86400)]
+        for hour, lead, *edges in cases:
+            config = cd.settings(dict(PLAN, day_start_hour=hour))
+            for zone in (None, datetime.timezone.utc):
+                start, end = [datetime.datetime.fromisoformat(edge).replace(tzinfo=zone) for edge in edges]
+                for moment, window in [
+                    (start - minute, None), (start - second, None), (start, (start, end)), (start + second, (start, end)),
+                    (end - minute, (start, end)), (end - second, (start, end)), (end, None),
+                    (start + night, (start + night, end + night)), (end - second + night, (start + night, end + night)),
+                ]:
+                    with self.subTest(hour=hour, lead=lead, moment=moment.isoformat()):
+                        self.assertEqual(cd.close_window(moment, config, lead), window)
 
     def test_local_day_boundaries(self):
         self.assertEqual(cd.local_day("2026-11-30T15:00:00.000Z", ZONE), datetime.date(2026, 12, 1))

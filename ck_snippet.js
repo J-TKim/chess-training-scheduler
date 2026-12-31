@@ -1,39 +1,42 @@
 (async () => {
+  const started = Date.now();
+  const stopAt = started + 100000;
   const FULL = true;
   const KNOWN = {};
   const RANGES = [];
   const MISSES = [];
   const DECK_SCORE = 0.7;
-  const ATTACK_CHAPTERS = [];
-  const ATTACK_CACHE = {};
-  const POOL_COURSE = 98;
-  const ATTACK_COURSE = 24;
-  const COURSES = [ATTACK_COURSE, POOL_COURSE];
-  const ALL_ATTACK = {"course": 26, "chapters": [1, 18, 30, 39, 50, 69], "lessons": 64};
-  const MATE_LESSONS = new Map([[42, [85, 86, 87, 88, 89, 90, 91]], [104, [3, 4, 5, 6, 7]], [9, [3, 4, 5, 6]]]);
-  const ALL_COURSES = [...COURSES, ...MATE_LESSONS.keys()];
-  const SKIPPED_SUBTREES = { 98: [59] };
+  const PAGES = [{"course": 24, "kind": "themes", "root": 0, "skip": [], "scan": "attackPool", "chapters": [], "cache": {}}, {"course": 98, "kind": "topics", "root": 0, "skip": [59], "scan": "pool"}, {"course": 42, "kind": "mate", "root": 0, "skip": [], "lessons": [85, 86, 87, 88, 89, 90, 91]}, {"course": 163, "kind": "mate", "root": 0, "skip": [], "lessons": [2, 3]}, {"course": 104, "kind": "mate", "root": 0, "skip": [], "lessons": [3, 4, 5, 6, 7]}, {"course": 9, "kind": "mate", "root": 0, "skip": [], "lessons": [3, 4, 5, 6]}, {"course": 26, "kind": "band", "root": 0, "skip": [], "scan": "allAttackPool", "field": "allAttack", "strict": false, "chapters": [1, 18, 30, 39, 50, 69], "lessons": 64, "first": 2, "last": 77, "cache": {}}, {"course": 99, "kind": "open", "root": 0, "skip": [], "field": "btt", "strict": true, "chapters": [2, 7, 12, 15, 16, 21, 26, 27, 28, 29, 30, 31, 32], "lessons": 27, "first": 3, "last": 34}, {"course": 8, "kind": "chapters", "root": 1, "skip": [], "field": "ctb", "strict": true, "chapters": [2, 9, 14, 15, 22, 27], "lessons": 22, "first": 3, "last": 27}, {"course": 162, "kind": "band", "root": 0, "skip": [], "scan": "protectPool", "field": "protect", "strict": false, "chapters": [1], "lessons": 4, "first": 2, "last": 5, "cache": {}}];
+  const byCourse = new Map(PAGES.map(page => [page.course, page]));
+  const themesPage = PAGES.find(page => page.kind === 'themes');
+  const topicsPage = PAGES.find(page => page.kind === 'topics');
+  const COURSES = [themesPage.course, topicsPage.course];
+  const mates = new Map(PAGES.filter(page => page.kind === 'mate').map(page => [page.course, page.lessons]));
+  const ALL_COURSES = [...COURSES, ...mates.keys()];
+  const separate = PAGES.filter(page => page.field);
+  const separateCourses = separate.map(page => page.course);
+  const strictCourses = separate.filter(page => page.strict).map(page => page.course);
   const POOL_BAND = 10;
   const POOL_BUDGET_MS = 25000;
   const TIMEOUT_MS = 15000;
   const LINE_MOVES = 3;
   const REFUTATION_MOVES = 4;
-  const started = Date.now();
   try {
-    let attackDeadline;
-    const remaining = () => attackDeadline - Date.now();
+    let courseDeadline;
+    const remaining = () => courseDeadline - Date.now();
     const timeout = course => {
-      if (course !== ALL_ATTACK.course) return TIMEOUT_MS;
+      if (!separateCourses.includes(course)) return TIMEOUT_MS;
       const left = remaining();
-      if (left <= 0) throw new Error('course 26 read budget exhausted');
+      if (left <= 0) throw new Error(`course ${course} read budget exhausted`);
       return Math.min(TIMEOUT_MS, left);
     };
     const pages = new Map();
     const coursePage = async course => {
       if (!pages.has(course)) {
         const options = { credentials: 'same-origin' };
-        if (course === ALL_ATTACK.course) {
-          attackDeadline = Date.now() + POOL_BUDGET_MS;
+        if (separateCourses.includes(course)) {
+          courseDeadline = Date.now() + POOL_BUDGET_MS;
+          if (strictCourses.includes(course)) courseDeadline = Math.min(courseDeadline, stopAt);
           options.signal = AbortSignal.timeout(timeout(course));
         }
         const html = await (await fetch(`/learning/course/${course}`, options)).text();
@@ -52,28 +55,28 @@
     const locked = [];
     let mateError = null;
     let mateTime = 0;
-    let allAttackError = null;
+    const errors = Object.fromEntries(separateCourses.map(course => [course, null]));
     for (const course of ALL_COURSES) {
       const before = Date.now();
       try {
         if ((await coursePage(course)).access === false) locked.push(course);
       } catch (e) {
-        if (FULL || MISSES.length || !MATE_LESSONS.has(course)) throw e;
+        if (FULL || MISSES.length || !mates.has(course)) throw e;
         if (mateError === null) mateError = String((e && e.message) || e);
       }
-      if (MATE_LESSONS.has(course)) mateTime += Date.now() - before;
+      if (mates.has(course)) mateTime += Date.now() - before;
     }
     if (locked.length) return JSON.stringify({ ok: false, reason: 'signed out', error: `signed out: isFullCourseAccess is false on course ${locked.join(', ')}` });
     const vm = Array.from(document.querySelectorAll('[data-bind]'))
       .map(el => { try { return ko.contextFor(el).$root; } catch (e) { return null; } })
       .find(root => root && typeof root.loadLesson === 'function');
-    if (!vm) throw new Error('Chess King view model not found; open https://learn.chessking.com/learning/course/98/tasks');
+    if (!vm) throw new Error(`Chess King view model not found; open https://learn.chessking.com/learning/course/${topicsPage.course}/tasks`);
     const fetchTask = (course, lesson, task, listOnly) => new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`fetchTask timeout ${course}/${lesson}/${task}`)), timeout(course));
       try {
         vm.tC.fetchTask(course, lesson, task, 'practice', listOnly, data => {
           clearTimeout(timer);
-          if (course === ALL_ATTACK.course && remaining() <= 0) reject(new Error('course 26 read budget exhausted'));
+          if (separateCourses.includes(course) && remaining() <= 0) reject(new Error(`course ${course} read budget exhausted`));
           else resolve(data);
         });
       } catch (e) {
@@ -88,26 +91,35 @@
       return page.items;
     };
     const leafLessons = (course, nodes, chapter, out, captions = []) => {
+      const page = byCourse.get(course);
       for (const node of nodes) {
-        if ((SKIPPED_SUBTREES[course] || []).includes(node.item.id)) continue;
-        const top = chapter === null && node.item.id !== 0 ? node.item.id : chapter;
-        const trail = node.item.id !== 0 && node.item.caption ? [...captions, node.item.caption] : captions;
+        if (page.skip.includes(node.item.id)) continue;
+        const root = node.item.id === 0 || node.item.id === page.root;
+        const top = chapter === null && !root ? node.item.id : chapter;
+        const trail = !root && node.item.caption ? [...captions, node.item.caption] : captions;
         if (node.subItems && node.subItems.length) leafLessons(course, node.subItems, top, out, trail);
-        else if (!MATE_LESSONS.has(course) || MATE_LESSONS.get(course).includes(node.item.id)) {
-          out.push({ course, lesson: node.item.id, chapter: top, solved: (node.tasksCount || {}).solved || 0, total: (node.tasksCount || {}).total || 0, theme: trail.join(' › ') });
+        else if (!mates.has(course) || mates.get(course).includes(node.item.id)) {
+          const counts = node.tasksCount || {};
+          out.push({ course, lesson: node.item.id, chapter: top, solved: strictCourses.includes(course) ? counts.solved : counts.solved || 0,
+            total: counts.total || 0, theme: trail.join(' › ') });
         }
       }
       return out;
     };
+    const totals = {};
     const courseLeaves = async course => {
       const leaves = leafLessons(course, await courseItems(course), null, []);
-      if (course !== ALL_ATTACK.course) return leaves;
-      const selected = leaves.filter(leaf => ALL_ATTACK.chapters.includes(leaf.chapter));
-      if (selected.length !== ALL_ATTACK.lessons || new Set(selected.map(leaf => leaf.lesson)).size !== selected.length ||
-          !ALL_ATTACK.chapters.every(id => selected.some(leaf => leaf.chapter === id)) ||
-          selected.some(leaf => leaf.lesson < 2 || leaf.lesson > 77 || !leaf.total || leaf.solved > leaf.total)) {
-        throw new Error('incomplete course 26 lesson tree');
+      const page = byCourse.get(course);
+      if (!page.field) return leaves;
+      const selected = page.strict ? leaves : leaves.filter(leaf => page.chapters.includes(leaf.chapter));
+      if (selected.length !== page.lessons || new Set(selected.map(leaf => leaf.lesson)).size !== selected.length ||
+          !page.chapters.every(id => selected.some(leaf => leaf.chapter === id)) ||
+          selected.some(leaf => !page.chapters.includes(leaf.chapter) || !Number.isInteger(leaf.lesson) ||
+            leaf.lesson < page.first || leaf.lesson > page.last ||
+            !Number.isInteger(leaf.total) || leaf.total <= 0 || !Number.isInteger(leaf.solved) || leaf.solved < 0 || leaf.solved > leaf.total)) {
+        throw new Error(`incomplete course ${course} lesson tree`);
       }
+      if (page.kind === 'chapters') totals[course] = Object.fromEntries(selected.map(leaf => [`${course}/${leaf.lesson}`, leaf.total]));
       return selected;
     };
     const taskLists = new Map();
@@ -115,19 +127,29 @@
       const key = `${course}/${lesson}`;
       if (!taskLists.has(key)) {
         const { taskList } = await fetchTask(course, lesson, -1, true);
-        if ((course === ALL_ATTACK.course || (!FULL && !MISSES.length && MATE_LESSONS.has(course))) && !Array.isArray(taskList)) throw new Error(`task list missing: ${key}`);
+        if ((separateCourses.includes(course) || (!FULL && !MISSES.length && mates.has(course))) && !Array.isArray(taskList)) throw new Error(`task list missing: ${key}`);
         taskLists.set(key, taskList || []);
       }
       return taskLists.get(key);
     };
+    const strictSolved = new Map(strictCourses.map(course => [course, new Set()]));
     const lessonTasks = async leaf => {
       const list = await taskList(leaf.course, leaf.lesson);
-      if (leaf.course === ALL_ATTACK.course) {
+      if (separateCourses.includes(leaf.course)) {
         const solved = list.filter(task => task.isSolved);
         if (list.length !== leaf.total || solved.length !== leaf.solved ||
             new Set(list.map(task => Number(task.id))).size !== list.length ||
-            solved.some(task => !Number.isInteger(Number(task.id)) || !Number.isFinite(Number(task.progress)))) {
+            solved.some(task => task.id == null || task.progress == null ||
+              !Number.isInteger(Number(task.id)) || !Number.isFinite(Number(task.progress)))) {
           throw new Error(`incomplete task list: ${leaf.course}/${leaf.lesson}`);
+        }
+        const ids = strictSolved.get(leaf.course);
+        if (ids) {
+          for (const task of solved) {
+            const id = Number(task.id);
+            if (ids.has(id)) throw new Error(`duplicate course ${leaf.course} task: ${id}`);
+            ids.add(id);
+          }
         }
       }
       return list;
@@ -139,7 +161,7 @@
         const data = await fetchTask(course, lesson, id, false);
         const doc = new DOMParser().parseFromString(data.task.content, 'text/xml');
         const line = doc.querySelector('record > line');
-        if (!line && (course === ALL_ATTACK.course || (!FULL && !MISSES.length && MATE_LESSONS.has(course)))) throw new Error(`task line missing: ${key}`);
+        if (!line && (separateCourses.includes(course) || (!FULL && !MISSES.length && mates.has(course)))) throw new Error(`task line missing: ${key}`);
         const moves = [];
         const refutations = [];
         for (const node of line ? Array.from(line.children) : []) {
@@ -162,13 +184,22 @@
     };
     const score = task => Math.round((Number(task.progress) || 0) * 100) / 100;
     const at = new Date().toISOString();
+    const fields = counts => {
+      const out = {};
+      for (const { course, kind, field } of separate) {
+        if (counts) out[field] = counts[course];
+        out[field + 'Error'] = errors[course];
+        if (kind === 'chapters') out[field + 'Totals'] = totals[course] ?? null;
+      }
+      return out;
+    };
     if (FULL) {
       const lessons = {};
-      for (const course of [...ALL_COURSES, ALL_ATTACK.course]) {
+      for (const course of [...ALL_COURSES, ...separateCourses]) {
         const batch = {};
         try {
           for (const leaf of await courseLeaves(course)) {
-            if (!leaf.solved && course !== ALL_ATTACK.course) continue;
+            if (!leaf.solved && !separateCourses.includes(course)) continue;
             const solved = {};
             if (leaf.solved) {
               for (const task of await lessonTasks(leaf)) if (task.isSolved) solved[Number(task.id)] = score(task);
@@ -178,11 +209,11 @@
           timeout(course);
           Object.assign(lessons, batch);
         } catch (e) {
-          if (course !== ALL_ATTACK.course) throw e;
-          allAttackError = String((e && e.message) || e);
+          if (!separateCourses.includes(course)) throw e;
+          errors[course] = String((e && e.message) || e);
         }
       }
-      return JSON.stringify({ ok: true, full: true, at, lessons, allAttackError });
+      return JSON.stringify({ ok: true, full: true, at, lessons, ...fields() });
     }
     const themes = {};
     if (MISSES.length) {
@@ -192,38 +223,41 @@
       }
       const misses = [];
       const failed = [];
-      const other = [], attack = [];
-      MISSES.forEach(([course], index) => (course === ALL_ATTACK.course ? attack : other).push(index));
-      for (const index of [...other, ...attack]) {
+      const order = Array.from(MISSES.keys());
+      order.sort((a, b) => separateCourses.indexOf(MISSES[a][0]) - separateCourses.indexOf(MISSES[b][0]));
+      for (const index of order) {
         const [course, lesson, id] = MISSES[index];
-        if (MATE_LESSONS.has(course) && !(`${course}/${lesson}` in captions)) continue;
+        if (mates.has(course) && !(`${course}/${lesson}` in captions)) continue;
         try {
-          if (course === ALL_ATTACK.course) {
-            if (allAttackError) throw new Error(allAttackError);
+          if (separateCourses.includes(course)) {
+            if (errors[course]) throw new Error(errors[course]);
             if (!pages.has(course)) {
               for (const leaf of await courseLeaves(course)) captions[`${course}/${leaf.lesson}`] = leaf.theme;
             }
-            if (!(`${course}/${lesson}` in captions)) throw new Error('unknown course 26 lesson');
+            if (!(`${course}/${lesson}` in captions)) throw new Error(`unknown course ${course} lesson`);
           }
           misses[index] = { course, lesson, id, task: await taskRecord(course, lesson, id) };
           themes[`${course}/${lesson}`] = captions[`${course}/${lesson}`] || null;
         } catch (e) {
           const message = String((e && e.message) || e);
           failed.push([course, lesson, id, message]);
-          if (course === ALL_ATTACK.course) allAttackError = message;
+          if (separateCourses.includes(course)) errors[course] = message;
           else if (message.startsWith('fetchTask timeout')) break;
         }
       }
-      if (allAttackError) {
-        for (const key of Object.keys(themes)) if (key.startsWith(`${ALL_ATTACK.course}/`)) delete themes[key];
-        for (const miss of misses.filter(m => m.course === ALL_ATTACK.course)) failed.push([miss.course, miss.lesson, miss.id, allAttackError]);
+      for (const course of separateCourses) {
+        if (!errors[course]) continue;
+        for (const key of Object.keys(themes)) if (key.startsWith(`${course}/`)) delete themes[key];
+        for (const miss of misses.filter(m => m.course === course)) failed.push([course, miss.lesson, miss.id, errors[course]]);
       }
-      return JSON.stringify({ ok: true, at, misses: misses.filter(m => !allAttackError || m.course !== ALL_ATTACK.course), failed, themes });
+      return JSON.stringify({ ok: true, at, misses: misses.filter(m => !errors[m.course]), failed, themes });
     }
     const fresh = [];
     const leaves = {};
     const readFresh = async (course, solves, captions) => {
-      const known = new Set(Object.entries(KNOWN).filter(([key]) => key.startsWith(`${course}/`)).flatMap(([, ids]) => ids));
+      const seen = Object.entries(KNOWN).filter(([key]) => key.startsWith(`${course}/`));
+      const known = new Set(seen.flatMap(([, ids]) => ids));
+      const withRecords = byCourse.get(course).kind !== 'chapters' || seen.length > 0;
       leaves[course] = await courseLeaves(course);
       for (const leaf of leaves[course]) {
         if (leaf.solved === (KNOWN[`${course}/${leaf.lesson}`] || []).length) continue;
@@ -232,8 +266,8 @@
           if (!task.isSolved || known.has(id)) continue;
           const progress = score(task);
           const points = Number(task.totalPoints || NaN);
-          const solve = { course, lesson: leaf.lesson, chapter: leaf.chapter, id, progress, points: Number.isFinite(points) ? points : null, line: progress < 1 ? await mainLine(course, leaf.lesson, id) : null };
-          if (progress < DECK_SCORE) solve.task = await taskRecord(course, leaf.lesson, id);
+          const solve = { course, lesson: leaf.lesson, chapter: leaf.chapter, id, progress, points: Number.isFinite(points) ? points : null, line: withRecords && progress < 1 ? await mainLine(course, leaf.lesson, id) : null };
+          if (withRecords && progress < DECK_SCORE) solve.task = await taskRecord(course, leaf.lesson, id);
           solves.push(solve);
           captions[`${course}/${leaf.lesson}`] = leaf.theme;
         }
@@ -247,7 +281,7 @@
       const solves = [];
       const captions = {};
       try {
-        for (const [course, lessons] of MATE_LESSONS) {
+        for (const [course, lessons] of mates) {
           await readFresh(course, solves, captions);
           for (const leaf of leaves[course]) counts[`${course}/${leaf.lesson}`] = [leaf.solved, leaf.total];
           for (const lesson of lessons) {
@@ -281,67 +315,91 @@
     const overBudget = () => Date.now() - started - mateTime > POOL_BUDGET_MS;
     const countNew = (tasks, counts = {}) => {
       for (const task of tasks) {
-        const points = Number(task.totalPoints);
+        const points = Number(task.totalPoints ?? NaN);
         if (task.isSolved || !Number.isFinite(points)) continue;
         const band = Math.floor(points / POOL_BAND) * POOL_BAND;
         counts[band] = (counts[band] || 0) + 1;
       }
       return counts;
     };
-    let pool = null;
-    let poolError = null;
+    const scans = {};
+    scans[topicsPage.scan] = null;
+    scans[topicsPage.scan + 'Error'] = null;
     try {
       const counts = {};
       const chapters = {};
       let lessons = 0;
-      for (const leaf of leaves[POOL_COURSE]) {
+      for (const leaf of leaves[topicsPage.course]) {
         const chapter = chapters[leaf.chapter] ||= {};
         if (leaf.total && leaf.solved >= leaf.total) continue;
         if (overBudget()) throw new Error(`pool count stopped after ${POOL_BUDGET_MS / 1000} s`);
-        const list = await taskList(POOL_COURSE, leaf.lesson);
+        const list = await taskList(topicsPage.course, leaf.lesson);
         countNew(list, counts);
         countNew(list, chapter);
         lessons += 1;
       }
-      pool = { new: counts, lessons, chapters };
+      scans[topicsPage.scan] = { new: counts, lessons, chapters };
     } catch (e) {
-      poolError = String((e && e.message) || e);
+      scans[topicsPage.scan + 'Error'] = String((e && e.message) || e);
     }
-    const attackPool = { chapters: ATTACK_CHAPTERS, lessons: {} };
-    let attackPoolError = null;
-    try {
-      const pending = [];
-      for (const { course, lesson, chapter, solved, total } of leaves[ATTACK_COURSE]) {
-        if (!ATTACK_CHAPTERS.includes(chapter)) continue;
-        const entry = { chapter, solved, total, new: null };
-        attackPool.lessons[lesson] = entry;
-        const list = taskLists.get(`${course}/${lesson}`);
-        const cached = ATTACK_CACHE[lesson];
-        if (solved >= total) entry.new = {};
-        else if (list) entry.new = countNew(list);
-        else if (cached && cached.solved === solved && cached.new) entry.new = cached.new;
-        else pending.push(lesson);
+    const reusable = (entry, leaf, inventory) => {
+      if (!entry || entry.solved !== leaf.solved || !entry.new) return false;
+      if (!inventory) return true;
+      return entry.total === leaf.total && typeof entry.new === 'object' && !Array.isArray(entry.new) &&
+        Object.entries(entry.new).every(([band, count]) => /^-?\d+$/.test(band) &&
+          Number(band) % POOL_BAND === 0 && Number.isInteger(count) && count >= 0);
+    };
+    const countBands = async (page, pool) => {
+      const { course, cache } = page;
+      const inventory = page.kind === 'band';
+      if (inventory) courseDeadline = Math.min(Date.now() + POOL_BUDGET_MS, stopAt);
+      try {
+        const pending = [];
+        for (const leaf of leaves[course]) {
+          const { lesson, chapter, solved, total } = leaf;
+          if (!inventory && !page.chapters.includes(chapter)) continue;
+          const entry = { chapter, solved, total, new: null };
+          pool.lessons[lesson] = entry;
+          const list = taskLists.get(`${course}/${lesson}`);
+          const cached = cache[lesson];
+          if (solved >= total) entry.new = {};
+          else if (list) entry.new = countNew(list);
+          else if (reusable(cached, leaf, inventory)) entry.new = cached.new;
+          else pending.push(leaf);
+        }
+        for (const leaf of pending) {
+          if (inventory ? remaining() <= 0 : overBudget()) break;
+          pool.lessons[leaf.lesson].new = countNew(await lessonTasks(leaf));
+        }
+        return null;
+      } catch (e) {
+        if (inventory && remaining() <= 0) return null;
+        return String((e && e.message) || e);
       }
-      for (const lesson of pending) {
-        if (overBudget()) break;
-        attackPool.lessons[lesson].new = countNew(await taskList(ATTACK_COURSE, lesson));
+    };
+    const themePool = scans[themesPage.scan] = { chapters: themesPage.chapters, lessons: {} };
+    scans[themesPage.scan + 'Error'] = await countBands(themesPage, themePool);
+    const counts = Object.fromEntries(separateCourses.map(course => [course, null]));
+    for (const course of separateCourses) {
+      try {
+        const solves = [];
+        const captions = {};
+        await readFresh(course, solves, captions);
+        timeout(course);
+        counts[course] = Object.fromEntries(leaves[course].map(leaf => [`${course}/${leaf.lesson}`, leaf.solved]));
+        fresh.push(...solves);
+        Object.assign(themes, captions);
+      } catch (e) {
+        errors[course] = String((e && e.message) || e);
       }
-    } catch (e) {
-      attackPoolError = String((e && e.message) || e);
     }
-    let allAttack = null;
-    try {
-      const solves = [];
-      const captions = {};
-      await readFresh(ALL_ATTACK.course, solves, captions);
-      timeout(ALL_ATTACK.course);
-      allAttack = Object.fromEntries(leaves[ALL_ATTACK.course].map(leaf => [`${leaf.course}/${leaf.lesson}`, leaf.solved]));
-      fresh.push(...solves);
-      Object.assign(themes, captions);
-    } catch (e) {
-      allAttackError = String((e && e.message) || e);
+    for (const page of separate) {
+      if (page.kind !== 'band') continue;
+      const pool = scans[page.scan] = { lessons: {} };
+      scans[page.scan + 'Error'] = errors[page.course] || await countBands(page, pool);
     }
-    return JSON.stringify({ ok: true, at, mate, mateError, allAttack, allAttackError, new: fresh, ranges, lessonStats, themes, pool, poolError, attackPool, attackPoolError });
+    return JSON.stringify({ ok: true, at, mate, mateError, ...fields(counts),
+      new: fresh, ranges, lessonStats, themes, ...scans });
   } catch (e) {
     return JSON.stringify({ ok: false, error: String((e && e.message) || e) });
   }

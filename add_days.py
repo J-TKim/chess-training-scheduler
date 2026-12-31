@@ -14,6 +14,7 @@ SLOTS_PATH = os.path.join(BASE, "slots.json")
 LOG_PATH = os.path.join(BASE, "run.log")
 TEMPLATE_BY_WEEKDAY = {5: "saturday", 6: "sunday"}
 CK_CARRY = "ck"
+MATE_DEFENSE_TEXT = "@ck_mate_defense"
 COUNT = r"\d+"
 STREAM_MARKERS = (("video", "commute_video"), ("course", "sat_course"), ("book", "sat_book"), ("sun_lesson", "sun_lesson"))
 POOL_MARKERS = (("ck_attack", "attack"), ("ck_mixed", "defense"))
@@ -30,6 +31,10 @@ def template_pattern(form, **groups):
     return re.compile(pattern)
 
 
+def slot_names(slot):
+    return [slot["name"]] + slot.get("aliases", [])
+
+
 def settings(plan):
     forms = {key: marker_forms(value) for key, value in plan["markers"].items() if isinstance(value, (str, list))}
     tasks = forms["ck_tasks"]
@@ -38,9 +43,16 @@ def settings(plan):
         "day_start": plan["day_start_hour"],
         "done_ahead_streams": tuple(plan.get("done_ahead_streams", ())),
         "partial_min_share": plan.get("partial_min_share", 0),
+        **{key: value for key, value in plan.items() if key.startswith("course_")},
         "user": os.environ.get("CHESSCOM_USERNAME", "").strip() or plan["chess_com_user"],
         "checkpoints": tuple(tuple(pair) for pair in plan["clock_checkpoints"]),
         "time_control": plan["clock_time_control"],
+        "mate_titles": {
+            name
+            for template in (*plan["templates"].values(), plan.get("paused_slots", []))
+            for slot in template if slot.get("body") == MATE_DEFENSE_TEXT
+            for name in slot_names(slot)
+        },
         "forms": forms,
         "write": {key: values[0] for key, values in forms.items()},
         "streams": tuple(

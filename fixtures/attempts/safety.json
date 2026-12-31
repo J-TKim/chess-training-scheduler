@@ -1,0 +1,737 @@
+{
+ "mode": "safety",
+ "docs": {
+  "saf-900000000001-15": {
+   "pid": "saf-900000000001-15",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-15@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": false,
+    "expected": "unsafe",
+    "answer": "e1",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "c3d5",
+    "move_san": "Nd5",
+    "secs": 12
+   },
+   "last": {
+    "id": "saf-900000000001-15@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": false,
+    "expected": "unsafe",
+    "answer": "e1",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "c3d5",
+    "move_san": "Nd5",
+    "secs": 12
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-15@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "expected": "unsafe",
+     "answer": "e1",
+     "kind": "hung_piece",
+     "origin": "created",
+     "move": "c3d5",
+     "move_san": "Nd5",
+     "secs": 12
+    }
+   ]
+  },
+  "saf-900000000001-17": {
+   "pid": "saf-900000000001-17",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-17@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "f1e1",
+    "move_san": "Re1",
+    "secs": 6
+   },
+   "last": {
+    "id": "saf-900000000001-17@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "f1e1",
+    "move_san": "Re1",
+    "secs": 6
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-17@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "safe",
+     "answer": "safe",
+     "kind": null,
+     "origin": null,
+     "move": "f1e1",
+     "move_san": "Re1",
+     "secs": 6
+    }
+   ]
+  },
+  "saf-900000000001-19": {
+   "pid": "saf-900000000001-19",
+   "set": "safety",
+   "kind": "allowed_mate",
+   "first": {
+    "id": "saf-900000000001-19@2026-11-30T18:10:00.000Z",
+    "at": "2026-11-30T18:10:00.000Z",
+    "ok": false,
+    "expected": "unsafe",
+    "answer": "safe",
+    "kind": "allowed_mate",
+    "origin": "created",
+    "move": "f2f3",
+    "move_san": "f3",
+    "secs": 4
+   },
+   "last": {
+    "id": "saf-900000000001-19@2026-11-30T18:10:00.000Z",
+    "at": "2026-11-30T18:10:00.000Z",
+    "ok": false,
+    "expected": "unsafe",
+    "answer": "safe",
+    "kind": "allowed_mate",
+    "origin": "created",
+    "move": "f2f3",
+    "move_san": "f3",
+    "secs": 4
+   },
+   "n": 1,
+   "updatedAt": "2026-11-30T18:10:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-19@2026-11-30T18:10:00.000Z",
+     "at": "2026-11-30T18:10:00.000Z",
+     "ok": false,
+     "expected": "unsafe",
+     "answer": "safe",
+     "kind": "allowed_mate",
+     "origin": "created",
+     "move": "f2f3",
+     "move_san": "f3",
+     "secs": 4
+    }
+   ]
+  },
+  "saf-900000000001-21": {
+   "pid": "saf-900000000001-21",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-21@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "a2a3",
+    "move_san": "a3",
+    "secs": 7
+   },
+   "last": {
+    "id": "saf-900000000001-21@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "a2a3",
+    "move_san": "a3",
+    "secs": 7
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-21@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "safe",
+     "answer": "safe",
+     "kind": null,
+     "origin": null,
+     "move": "a2a3",
+     "move_san": "a3",
+     "secs": 7
+    }
+   ]
+  },
+  "saf-900000000001-23": {
+   "pid": "saf-900000000001-23",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-23@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "e4",
+    "kind": "hung_piece",
+    "origin": "already",
+    "move": "f1b5",
+    "move_san": "Bb5",
+    "secs": 9
+   },
+   "last": {
+    "id": "saf-900000000001-23@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "e4",
+    "kind": "hung_piece",
+    "origin": "already",
+    "move": "f1b5",
+    "move_san": "Bb5",
+    "secs": 9
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-23@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "unsafe",
+     "answer": "e4",
+     "kind": "hung_piece",
+     "origin": "already",
+     "move": "f1b5",
+     "move_san": "Bb5",
+     "secs": 9
+    }
+   ]
+  },
+  "saf-900000000001-25": {
+   "pid": "saf-900000000001-25",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-25@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": false,
+    "expected": "safe",
+    "answer": "c3",
+    "kind": null,
+    "origin": null,
+    "move": "d1d2",
+    "move_san": "Qd2",
+    "secs": 20
+   },
+   "last": {
+    "id": "saf-900000000001-25@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": false,
+    "expected": "safe",
+    "answer": "c3",
+    "kind": null,
+    "origin": null,
+    "move": "d1d2",
+    "move_san": "Qd2",
+    "secs": 20
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-25@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": false,
+     "expected": "safe",
+     "answer": "c3",
+     "kind": null,
+     "origin": null,
+     "move": "d1d2",
+     "move_san": "Qd2",
+     "secs": 20
+    }
+   ]
+  },
+  "saf-900000000001-27": {
+   "pid": "saf-900000000001-27",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-27@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "c3",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "e2e4",
+    "move_san": "e4",
+    "secs": 14
+   },
+   "last": {
+    "id": "saf-900000000001-27@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "c3",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "e2e4",
+    "move_san": "e4",
+    "secs": 14
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-27@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "unsafe",
+     "answer": "c3",
+     "kind": "hung_piece",
+     "origin": "created",
+     "move": "e2e4",
+     "move_san": "e4",
+     "secs": 14
+    }
+   ]
+  },
+  "saf-900000000001-29": {
+   "pid": "saf-900000000001-29",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-29@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "g1h1",
+    "move_san": "Kh1",
+    "secs": 8
+   },
+   "last": {
+    "id": "saf-900000000001-29@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "g1h1",
+    "move_san": "Kh1",
+    "secs": 8
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-29@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "safe",
+     "answer": "safe",
+     "kind": null,
+     "origin": null,
+     "move": "g1h1",
+     "move_san": "Kh1",
+     "secs": 8
+    }
+   ]
+  },
+  "saf-900000000001-31": {
+   "pid": "saf-900000000001-31",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-31@2026-11-29T11:00:00.000Z",
+    "at": "2026-11-29T11:00:00.000Z",
+    "ok": false,
+    "expected": "unsafe",
+    "answer": "safe",
+    "kind": "hung_piece",
+    "origin": "already",
+    "move": "h2h3",
+    "move_san": "h3",
+    "secs": 40
+   },
+   "last": {
+    "id": "saf-900000000001-31@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "g4",
+    "kind": "hung_piece",
+    "origin": "already",
+    "move": "h2h3",
+    "move_san": "h3",
+    "secs": 10
+   },
+   "n": 2,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-31@2026-11-29T11:00:00.000Z",
+     "at": "2026-11-29T11:00:00.000Z",
+     "ok": false,
+     "expected": "unsafe",
+     "answer": "safe",
+     "kind": "hung_piece",
+     "origin": "already",
+     "move": "h2h3",
+     "move_san": "h3",
+     "secs": 40
+    },
+    {
+     "id": "saf-900000000001-31@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "unsafe",
+     "answer": "g4",
+     "kind": "hung_piece",
+     "origin": "already",
+     "move": "h2h3",
+     "move_san": "h3",
+     "secs": 10
+    }
+   ]
+  },
+  "saf-900000000001-33": {
+   "pid": "saf-900000000001-33",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-33@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "c1e3",
+    "move_san": "Be3",
+    "secs": 5
+   },
+   "last": {
+    "id": "saf-900000000001-33@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "c1e3",
+    "move_san": "Be3",
+    "secs": 5
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-33@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "safe",
+     "answer": "safe",
+     "kind": null,
+     "origin": null,
+     "move": "c1e3",
+     "move_san": "Be3",
+     "secs": 5
+    }
+   ]
+  },
+  "saf-900000000001-35": {
+   "pid": "saf-900000000001-35",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-35@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "e1",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "f3g5",
+    "move_san": "Ng5",
+    "secs": 31
+   },
+   "last": {
+    "id": "saf-900000000001-35@2026-12-01T10:00:00.000Z",
+    "at": "2026-12-01T10:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "e1",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "f3g5",
+    "move_san": "Ng5",
+    "secs": 31
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T10:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-35@2026-12-01T10:00:00.000Z",
+     "at": "2026-12-01T10:00:00.000Z",
+     "ok": true,
+     "expected": "unsafe",
+     "answer": "e1",
+     "kind": "hung_piece",
+     "origin": "created",
+     "move": "f3g5",
+     "move_san": "Ng5",
+     "secs": 31
+    }
+   ]
+  },
+  "saf-900000000001-37": {
+   "pid": "saf-900000000001-37",
+   "set": "safety",
+   "kind": null,
+   "first": {
+    "id": "saf-900000000001-37@2026-12-01T18:30:00.000Z",
+    "at": "2026-12-01T18:30:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "b1c3",
+    "move_san": "Nc3",
+    "secs": 50
+   },
+   "last": {
+    "id": "saf-900000000001-37@2026-12-01T18:30:00.000Z",
+    "at": "2026-12-01T18:30:00.000Z",
+    "ok": true,
+    "expected": "safe",
+    "answer": "safe",
+    "kind": null,
+    "origin": null,
+    "move": "b1c3",
+    "move_san": "Nc3",
+    "secs": 50
+   },
+   "n": 1,
+   "updatedAt": "2026-12-01T18:30:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-37@2026-12-01T18:30:00.000Z",
+     "at": "2026-12-01T18:30:00.000Z",
+     "ok": true,
+     "expected": "safe",
+     "answer": "safe",
+     "kind": null,
+     "origin": null,
+     "move": "b1c3",
+     "move_san": "Nc3",
+     "secs": 50
+    }
+   ]
+  },
+  "saf-900000000001-39": {
+   "pid": "saf-900000000001-39",
+   "set": "safety",
+   "kind": "hung_piece",
+   "first": {
+    "id": "saf-900000000001-39@2026-11-28T09:00:00.000Z",
+    "at": "2026-11-28T09:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "d5",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "d1d5",
+    "move_san": "Rd5",
+    "secs": 60
+   },
+   "last": {
+    "id": "saf-900000000001-39@2026-11-28T09:00:00.000Z",
+    "at": "2026-11-28T09:00:00.000Z",
+    "ok": true,
+    "expected": "unsafe",
+    "answer": "d5",
+    "kind": "hung_piece",
+    "origin": "created",
+    "move": "d1d5",
+    "move_san": "Rd5",
+    "secs": 60
+   },
+   "n": 1,
+   "updatedAt": "2026-11-28T09:00:00.000Z",
+   "history": [
+    {
+     "id": "saf-900000000001-39@2026-11-28T09:00:00.000Z",
+     "at": "2026-11-28T09:00:00.000Z",
+     "ok": true,
+     "expected": "unsafe",
+     "answer": "d5",
+     "kind": "hung_piece",
+     "origin": "created",
+     "move": "d1d5",
+     "move_san": "Rd5",
+     "secs": 60
+    }
+   ]
+  }
+ },
+ "records": {
+  "saf-900000000001-15": {
+   "id": "saf-900000000001-15",
+   "expected": "unsafe",
+   "move": "c3d5",
+   "move_san": "Nd5",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "created",
+   "origin_label": "your move created it"
+  },
+  "saf-900000000001-17": {
+   "id": "saf-900000000001-17",
+   "expected": "safe",
+   "move": "f1e1",
+   "move_san": "Re1",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-19": {
+   "id": "saf-900000000001-19",
+   "expected": "unsafe",
+   "move": "f2f3",
+   "move_san": "f3",
+   "kind": "allowed_mate",
+   "kind_label": "allowed mate",
+   "origin": "created",
+   "origin_label": "your move created it"
+  },
+  "saf-900000000001-21": {
+   "id": "saf-900000000001-21",
+   "expected": "safe",
+   "move": "a2a3",
+   "move_san": "a3",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-23": {
+   "id": "saf-900000000001-23",
+   "expected": "unsafe",
+   "move": "f1b5",
+   "move_san": "Bb5",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "already",
+   "origin_label": "their threat was already there"
+  },
+  "saf-900000000001-25": {
+   "id": "saf-900000000001-25",
+   "expected": "safe",
+   "move": "d1d2",
+   "move_san": "Qd2",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-27": {
+   "id": "saf-900000000001-27",
+   "expected": "unsafe",
+   "move": "e2e4",
+   "move_san": "e4",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "created",
+   "origin_label": "your move created it"
+  },
+  "saf-900000000001-29": {
+   "id": "saf-900000000001-29",
+   "expected": "safe",
+   "move": "g1h1",
+   "move_san": "Kh1",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-31": {
+   "id": "saf-900000000001-31",
+   "expected": "unsafe",
+   "move": "h2h3",
+   "move_san": "h3",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "already",
+   "origin_label": "their threat was already there"
+  },
+  "saf-900000000001-33": {
+   "id": "saf-900000000001-33",
+   "expected": "safe",
+   "move": "c1e3",
+   "move_san": "Be3",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-35": {
+   "id": "saf-900000000001-35",
+   "expected": "unsafe",
+   "move": "f3g5",
+   "move_san": "Ng5",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "created",
+   "origin_label": "your move created it"
+  },
+  "saf-900000000001-37": {
+   "id": "saf-900000000001-37",
+   "expected": "safe",
+   "move": "b1c3",
+   "move_san": "Nc3",
+   "kind": null,
+   "kind_label": null,
+   "origin": null,
+   "origin_label": null
+  },
+  "saf-900000000001-39": {
+   "id": "saf-900000000001-39",
+   "expected": "unsafe",
+   "move": "d1d5",
+   "move_san": "Rd5",
+   "kind": "hung_piece",
+   "kind_label": "hung a piece",
+   "origin": "created",
+   "origin_label": "your move created it"
+  }
+ },
+ "queue": {
+  "2026-12-01": 10
+ }
+}
